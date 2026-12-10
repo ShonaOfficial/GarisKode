@@ -1,0 +1,1396 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Barcode,
+  Check,
+  Code2,
+  Copy,
+  ExternalLink,
+  FileSpreadsheet,
+  Globe,
+  KeyRound,
+  Lock,
+  Plus,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  Zap,
+} from 'lucide-react';
+import type { AuthUser } from '../types/barcode';
+import { useApiKeys } from '../hooks/useApiKeys';
+
+interface ApiDocsViewProps {
+  user: AuthUser | null;
+  canonicalOrigin?: string;
+  onOpenAccountModal: () => void;
+  onNotify: (message: string, tone?: 'success' | 'error') => void;
+}
+
+type PlaygroundKind = 'qr' | 'barcode';
+type TutorialTab = 'excel' | 'sheets' | 'html' | 'javascript' | 'curl';
+
+const BARCODE_1D_TYPES: { id: string; label: string; sample: string; note: string }[] = [
+  { id: 'CODE128', label: 'CODE128', sample: 'GK-2026-001', note: 'Huruf, angka & simbol (serbaguna)' },
+  { id: 'EAN13', label: 'EAN13', sample: '8991234567891', note: '12–13 digit (produk retail)' },
+  { id: 'EAN8', label: 'EAN8', sample: '89912348', note: '7–8 digit (kemasan kecil)' },
+  { id: 'UPC', label: 'UPC', sample: '012345678905', note: '11–12 digit (retail global)' },
+  { id: 'CODE39', label: 'CODE39', sample: 'INV-8842', note: 'Huruf kapital A-Z & angka' },
+  { id: 'ITF14', label: 'ITF14', sample: '10012345678902', note: '13–14 digit (karton logistik)' },
+  { id: 'MSI', label: 'MSI', sample: '12345678', note: 'Angka saja (gudang/rak)' },
+  { id: 'codabar', label: 'Codabar', sample: 'A123456B', note: 'Perpustakaan, lab & paket' },
+];
+
+function cleanColorParam(hex: string): string {
+  return hex.replace(/^#/, '').toUpperCase();
+}
+
+function formatDateTimeShort(iso: string | null): string {
+  if (!iso) return 'Belum pernah dipakai';
+  try {
+    return new Date(iso).toLocaleString('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function ApiDocsView({
+  user,
+  canonicalOrigin,
+  onOpenAccountModal,
+  onNotify,
+}: ApiDocsViewProps) {
+  const { keys, limits, loading: loadingKeys, refreshKeys, createKey, revokeKey } = useApiKeys(user);
+
+  const apiOrigin = useMemo(() => {
+    const cleanCanonical = (canonicalOrigin || '').trim().replace(/\/+$/, '');
+    if (cleanCanonical && /^https?:\/\//i.test(cleanCanonical)) {
+      return cleanCanonical;
+    }
+    if (typeof window !== 'undefined' && window.location.origin) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    return 'https://gariskode.my.id';
+  }, [canonicalOrigin]);
+
+  const runtimeOrigin =
+    typeof window !== 'undefined' && window.location.origin
+      ? window.location.origin.replace(/\/+$/, '')
+      : apiOrigin;
+
+  // Interactive Playground state
+  const [kind, setKind] = useState<PlaygroundKind>('qr');
+  const [dataInput, setDataInput] = useState('https://gariskode.my.id');
+  const [outputFormat, setOutputFormat] = useState<'png' | 'svg'>('png');
+  const [qrSize, setQrSize] = useState(300);
+  const [qrMargin, setQrMargin] = useState(4);
+  const [qrEcc, setQrEcc] = useState<'L' | 'M' | 'Q' | 'H'>('M');
+  const [barcodeType, setBarcodeType] = useState('CODE128');
+  const [barWidth, setBarWidth] = useState(2);
+  const [barHeight, setBarHeight] = useState(96);
+  const [barMargin, setBarMargin] = useState(12);
+  const [displayText, setDisplayText] = useState(true);
+  const [fgColor, setFgColor] = useState('#000000');
+  const [bgColor, setBgColor] = useState('#FFFFFF');
+  const [transparentBg, setTransparentBg] = useState(false);
+
+  // API Key creation & testing state
+  const [newKeyName, setNewKeyName] = useState('');
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [freshSecretKey, setFreshSecretKey] = useState<string | null>(null);
+  const [useFreshKeyInPlayground, setUseFreshKeyInPlayground] = useState(false);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  // Live preview fetched directly from backend API
+  const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewMeta, setPreviewMeta] = useState<{
+    tier: string | null;
+    remaining: string | null;
+    limit: string | null;
+  } | null>(null);
+
+  // Tutorial tab & copy feedback
+  const [tutorialTab, setTutorialTab] = useState<TutorialTab>('excel');
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleSwitchKind = (next: PlaygroundKind) => {
+    setKind(next);
+    if (next === 'barcode') {
+      const selected = BARCODE_1D_TYPES.find((b) => b.id === barcodeType) ?? BARCODE_1D_TYPES[0];
+      setDataInput(selected.sample);
+    } else {
+      setDataInput('https://gariskode.my.id');
+    }
+  };
+
+  const handleSelectBarcodeType = (nextType: string) => {
+    setBarcodeType(nextType);
+    const meta = BARCODE_1D_TYPES.find((b) => b.id === nextType);
+    if (meta) {
+      setDataInput(meta.sample);
+    }
+  };
+
+  const playgroundQuery = useMemo(() => {
+    const params = new URLSearchParams();
+    params.set('data', dataInput.trim() || (kind === 'qr' ? 'https://gariskode.my.id' : 'GK-2026-001'));
+    if (kind === 'barcode') {
+      params.set('type', barcodeType);
+      params.set('width', String(barWidth));
+      params.set('height', String(barHeight));
+      params.set('margin', String(barMargin));
+      if (!displayText) params.set('text', '0');
+    } else {
+      params.set('size', String(qrSize));
+      params.set('margin', String(qrMargin));
+      if (qrEcc !== 'M') params.set('ecc', qrEcc);
+    }
+    params.set('format', outputFormat);
+    if (cleanColorParam(fgColor) !== '000000') {
+      params.set('fg', cleanColorParam(fgColor));
+    }
+    if (transparentBg) {
+      params.set('transparent', '1');
+    } else if (cleanColorParam(bgColor) !== 'FFFFFF') {
+      params.set('bg', cleanColorParam(bgColor));
+    }
+    return params.toString();
+  }, [
+    barHeight,
+    barMargin,
+    barWidth,
+    barcodeType,
+    bgColor,
+    dataInput,
+    displayText,
+    fgColor,
+    kind,
+    outputFormat,
+    qrEcc,
+    qrMargin,
+    qrSize,
+    transparentBg,
+  ]);
+
+  const endpointPath = kind === 'qr' ? '/api/qr' : '/api/barcode';
+  const publicShareUrl = `${apiOrigin}${endpointPath}?${playgroundQuery}${
+    useFreshKeyInPlayground && freshSecretKey
+      ? `&key=${encodeURIComponent(freshSecretKey)}`
+      : ''
+  }`;
+  const runtimeFetchUrl = `${runtimeOrigin}${endpointPath}?${playgroundQuery}`;
+
+  // Fetch live image directly from the running backend API
+  useEffect(() => {
+    const controller = new AbortController();
+    let activeObjectUrl: string | null = null;
+    const timer = window.setTimeout(async () => {
+      setPreviewLoading(true);
+      setPreviewError(null);
+      try {
+        const headers: Record<string, string> = {};
+        if (useFreshKeyInPlayground && freshSecretKey) {
+          headers['X-API-Key'] = freshSecretKey;
+        }
+        const resp = await fetch(runtimeFetchUrl, {
+          headers,
+          signal: controller.signal,
+        });
+        const tier = resp.headers.get('x-gariskode-tier');
+        const remaining = resp.headers.get('x-ratelimit-remaining');
+        const limit = resp.headers.get('x-ratelimit-limit');
+        setPreviewMeta({ tier, remaining, limit });
+
+        if (!resp.ok) {
+          const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+          setPreviewError(errBody.error || `Gagal memuat gambar (HTTP ${resp.status}).`);
+          setPreviewObjectUrl((prev) => {
+            if (prev) URL.revokeObjectURL(prev);
+            return null;
+          });
+          return;
+        }
+
+        const blob = await resp.blob();
+        activeObjectUrl = URL.createObjectURL(blob);
+        setPreviewObjectUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return activeObjectUrl;
+        });
+        if (useFreshKeyInPlayground && freshSecretKey) {
+          void refreshKeys();
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') return;
+        setPreviewError('Tidak dapat terhubung ke endpoint API saat ini.');
+      } finally {
+        setPreviewLoading(false);
+      }
+    }, 260);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+      }
+    };
+  }, [freshSecretKey, refreshKeys, runtimeFetchUrl, useFreshKeyInPlayground]);
+
+  const copyText = async (id: string, text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      onNotify(`${label} berhasil disalin.`, 'success');
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 2000);
+    } catch {
+      onNotify('Gagal menyalin ke clipboard.', 'error');
+    }
+  };
+
+  const handleCreateKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreatingKey(true);
+    const res = await createKey(newKeyName);
+    setCreatingKey(false);
+    if (!res.ok || !res.secretKey) {
+      onNotify(res.error || 'Gagal membuat API Key.', 'error');
+      return;
+    }
+    setFreshSecretKey(res.secretKey);
+    setNewKeyName('');
+    onNotify('API Key berhasil dibuat! Simpan kunci rahasia sekarang.', 'success');
+  };
+
+  const handleRevokeKey = async (id: string) => {
+    setRevokingId(id);
+    const res = await revokeKey(id);
+    setRevokingId(null);
+    setConfirmRevokeId(null);
+    if (!res.ok) {
+      onNotify(res.error || 'Gagal mencabut API Key.', 'error');
+      return;
+    }
+    onNotify('API Key berhasil dicabut.', 'success');
+  };
+
+  const sampleKeyPlaceholder = freshSecretKey || 'gk_live_MASUKKAN_API_KEY_ANDA';
+  const safeQrSample = encodeURIComponent('https://gariskode.my.id');
+
+  const snippets = useMemo(() => {
+    const excelQrPublic = `=IMAGE("${apiOrigin}/api/qr?format=png&size=300&data=" & ENCODEURL(A2))`;
+    const excelQrKeyed = `=IMAGE("${apiOrigin}/api/qr?format=png&size=300&key=${sampleKeyPlaceholder}&data=" & ENCODEURL(A2))`;
+    const excelBarcode = `=IMAGE("${apiOrigin}/api/barcode?type=CODE128&format=png&height=90&data=" & ENCODEURL(A2))`;
+
+    const sheetsQr = `=IMAGE("${apiOrigin}/api/qr?format=png&size=300&data=" & ENCODEURL(A2), 1)`;
+    const sheetsBarcode = `=IMAGE("${apiOrigin}/api/barcode?type=EAN13&format=png&height=90&data=" & ENCODEURL(A2), 1)`;
+
+    const htmlCode = `<!-- 1. QR Code Publik (PNG atau SVG) -->
+<img
+  src="${apiOrigin}/api/qr?data=${safeQrSample}&size=280&fg=000000&bg=FFFFFF&format=svg"
+  alt="QR Code GarisKode"
+  width="280"
+  height="280"
+  loading="lazy"
+/>
+
+<!-- 2. Barcode 1D (CODE128 / EAN13) -->
+<img
+  src="${apiOrigin}/api/barcode?type=CODE128&data=INV-2026-001&height=96&width=2&format=svg"
+  alt="Barcode Produk"
+  loading="lazy"
+/>`;
+
+    const jsCode = `// Cara 1: Langsung pasang URL ke elemen <img> (Publik / Tanpa API Key)
+function buatUrlQr(teks, opsi = {}) {
+  const params = new URLSearchParams({
+    data: teks,
+    format: opsi.format || 'png',
+    size: String(opsi.size || 300),
+    fg: opsi.fg || '000000',
+    bg: opsi.bg || 'FFFFFF',
+    ecc: opsi.ecc || 'M',
+  });
+  return \`${apiOrigin}/api/qr?\${params.toString()}\`;
+}
+
+document.getElementById('qr-img').src = buatUrlQr('https://toko-anda.com/order/1042');
+
+// Cara 2: Pakai fetch() + Header X-API-Key (Kuota Lebih Besar & Kunci Lebih Rapi)
+async function muatBarcodeDenganApiKey(kodeProduk, tipe = 'CODE128') {
+  const params = new URLSearchParams({
+    data: kodeProduk,
+    type: tipe,
+    format: 'png',
+    height: '100',
+    width: '2',
+  });
+
+  const resp = await fetch(\`${apiOrigin}/api/barcode?\${params.toString()}\`, {
+    headers: {
+      'X-API-Key': '${sampleKeyPlaceholder}',
+    },
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throw new Error(err.error || \`HTTP \${resp.status}\`);
+  }
+
+  // Baca sisa kuota dari header respons
+  console.log('Tier:', resp.headers.get('X-GarisKode-Tier'));
+  console.log('Sisa kuota/menit:', resp.headers.get('X-RateLimit-Remaining'));
+
+  const blob = await resp.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  document.getElementById('barcode-img').src = objectUrl;
+}`;
+
+    const curlCode = `# Unduh QR Code PNG (Publik)
+curl -L "${apiOrigin}/api/qr?data=https://gariskode.my.id&size=400&format=png" -o qrcode.png
+
+# Unduh Barcode 1D SVG dengan API Key pribadi
+curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
+  "${apiOrigin}/api/barcode?type=CODE128&data=GK-2026-001&height=100&format=svg" \\
+  -o barcode.svg`;
+
+    return {
+      excelQrPublic,
+      excelQrKeyed,
+      excelBarcode,
+      sheetsQr,
+      sheetsBarcode,
+      htmlCode,
+      jsCode,
+      curlCode,
+    };
+  }, [apiOrigin, safeQrSample, sampleKeyPlaceholder]);
+
+  const totalUserRequests = keys.reduce((sum, item) => sum + item.requestCount, 0);
+
+  return (
+    <section className="max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-7 space-y-6">
+      {/* Header + Base URL */}
+      <div className="ui-panel rounded-2xl p-5 sm:p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--accent-readable)]">
+              <Code2 className="w-4 h-4" aria-hidden="true" />
+              <span>GarisKode Developer &amp; Public API</span>
+            </div>
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-[var(--text-primary)] tracking-tight">
+              API Generator QR Code &amp; Barcode 1D
+            </h1>
+            <p className="text-xs sm:text-sm text-[var(--text-secondary)] max-w-2xl leading-relaxed">
+              Buat gambar QR Code dan Barcode 1D (PNG atau SVG) langsung lewat URL untuk
+              Microsoft Excel, Google Sheets, HTML, JavaScript, maupun backend aplikasi Anda.
+              Tersedia mode publik gratis dan mode API Key pengguna dengan kuota lebih tinggi.
+            </p>
+          </div>
+
+          <div className="ui-well rounded-xl p-3 sm:p-3.5 shrink-0 lg:min-w-[300px]">
+            <div className="text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+              Base URL Endpoint
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <code className="font-mono text-xs sm:text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                {apiOrigin}/api
+              </code>
+              <button
+                type="button"
+                onClick={() => void copyText('base-url', `${apiOrigin}/api`, 'Base URL')}
+                className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary shrink-0"
+              >
+                {copiedId === 'base-url' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>Salin</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Tier Comparison Strip */}
+        <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="ui-well rounded-xl p-3.5 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                <Globe className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                Publik (Tanpa Kunci)
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[var(--accent-readable)]">
+                {limits.publicPerMin} req/mnt
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              Langsung pakai di Excel, Sheets, atau HTML tanpa daftar. QR maks 1000px · Barcode maks 240px.
+            </p>
+          </div>
+
+          <div className="ui-well rounded-xl p-3.5 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                <KeyRound className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                API Key Pengguna (Gratis)
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[var(--accent-readable)]">
+                {limits.userPerMin} req/mnt
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              Masuk akun untuk membuat hingga {limits.maxActiveKeys} kunci pribadi + statistik hit. QR maks 1500px · Barcode maks 320px.
+            </p>
+          </div>
+
+          <div className="ui-well rounded-xl p-3.5 space-y-1 border border-[var(--accent)]/25">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                <Zap className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                API Key Premium
+              </span>
+              <span className="font-mono text-[11px] font-semibold text-[var(--accent-readable)]">
+                {limits.premiumPerMin} req/mnt
+              </span>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              Untuk produksi &amp; volume besar. Resolusi tinggi hingga QR 2048px &amp; Barcode 400px.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Interactive Live API Playground */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 ui-panel rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-[var(--text-primary)]">
+                Uji Coba API Langsung (Playground)
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Atur parameter di bawah untuk melihat hasil nyata langsung dari server API.
+              </p>
+            </div>
+            <div className="inline-flex p-1 rounded-xl ui-well gap-1">
+              <button
+                type="button"
+                onClick={() => handleSwitchKind('qr')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  kind === 'qr'
+                    ? 'ui-mode-active'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>QR Code</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchKind('barcode')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  kind === 'barcode'
+                    ? 'ui-mode-active'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Barcode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Barcode 1D</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-3.5">
+            <div>
+              <label
+                htmlFor="api-playground-data"
+                className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+              >
+                Data / Isi Kode (<code className="font-mono">data</code>)
+              </label>
+              <input
+                id="api-playground-data"
+                type="text"
+                value={dataInput}
+                onChange={(e) => setDataInput(e.target.value)}
+                placeholder={kind === 'qr' ? 'https://gariskode.my.id' : 'GK-2026-001'}
+                className="w-full h-10 px-3 rounded-xl text-sm ui-input font-mono"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                  Format (<code className="font-mono">format</code>)
+                </label>
+                <select
+                  value={outputFormat}
+                  onChange={(e) => setOutputFormat(e.target.value as 'png' | 'svg')}
+                  className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-semibold"
+                >
+                  <option value="png">PNG (Excel &amp; Web)</option>
+                  <option value="svg">SVG (Vektor Web)</option>
+                </select>
+              </div>
+
+              {kind === 'qr' ? (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                      Ukuran (<code className="font-mono">size</code>)
+                    </label>
+                    <input
+                      type="number"
+                      min={64}
+                      max={1000}
+                      step={20}
+                      value={qrSize}
+                      onChange={(e) =>
+                        setQrSize(Math.max(64, Math.min(1000, Number(e.target.value) || 300)))
+                      }
+                      className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                      Margin (<code className="font-mono">margin</code>)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={12}
+                      value={qrMargin}
+                      onChange={(e) =>
+                        setQrMargin(Math.max(0, Math.min(12, Number(e.target.value) || 0)))
+                      }
+                      className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                      Koreksi (<code className="font-mono">ecc</code>)
+                    </label>
+                    <select
+                      value={qrEcc}
+                      onChange={(e) => setQrEcc(e.target.value as 'L' | 'M' | 'Q' | 'H')}
+                      className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-semibold"
+                    >
+                      <option value="L">L (7%)</option>
+                      <option value="M">M (15%)</option>
+                      <option value="Q">Q (25%)</option>
+                      <option value="H">H (30%)</option>
+                    </select>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                      Tipe (<code className="font-mono">type</code>)
+                    </label>
+                    <select
+                      value={barcodeType}
+                      onChange={(e) => handleSelectBarcodeType(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-semibold"
+                    >
+                      {BARCODE_1D_TYPES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                      Tinggi (<code className="font-mono">height</code>)
+                    </label>
+                    <input
+                      type="number"
+                      min={32}
+                      max={240}
+                      value={barHeight}
+                      onChange={(e) =>
+                        setBarHeight(Math.max(32, Math.min(240, Number(e.target.value) || 96)))
+                      }
+                      className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                      Lebar Bar (<code className="font-mono">width</code>)
+                    </label>
+                    <select
+                      value={barWidth}
+                      onChange={(e) => setBarWidth(Number(e.target.value) || 2)}
+                      className="w-full h-9 px-2.5 rounded-xl text-xs ui-input font-mono"
+                    >
+                      {[1, 2, 3, 4, 5].map((w) => (
+                        <option key={w} value={w}>
+                          {w}px
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                  Warna Kode (<code className="font-mono">fg</code>)
+                </label>
+                <div className="flex items-center gap-2 h-9 px-2 rounded-xl ui-input">
+                  <input
+                    type="color"
+                    value={fgColor}
+                    onChange={(e) => setFgColor(e.target.value)}
+                    className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="font-mono text-xs text-[var(--text-primary)]">
+                    {cleanColorParam(fgColor)}
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                  Warna Latar (<code className="font-mono">bg</code>)
+                </label>
+                <div className="flex items-center gap-2 h-9 px-2 rounded-xl ui-input">
+                  <input
+                    type="color"
+                    value={bgColor}
+                    disabled={transparentBg}
+                    onChange={(e) => setBgColor(e.target.value)}
+                    className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0 disabled:opacity-40"
+                  />
+                  <span className="font-mono text-xs text-[var(--text-primary)]">
+                    {transparentBg ? 'TRANSPARAN' : cleanColorParam(bgColor)}
+                  </span>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 h-9 px-3 rounded-xl ui-well cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={transparentBg}
+                  onChange={(e) => setTransparentBg(e.target.checked)}
+                  className="checkbox checkbox-xs checkbox-primary"
+                />
+                <span className="text-xs font-medium text-[var(--text-primary)]">Transparan</span>
+              </label>
+
+              {kind === 'barcode' ? (
+                <label className="flex items-center gap-2 h-9 px-3 rounded-xl ui-well cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={displayText}
+                    onChange={(e) => setDisplayText(e.target.checked)}
+                    className="checkbox checkbox-xs checkbox-primary"
+                  />
+                  <span className="text-xs font-medium text-[var(--text-primary)]">Teks Bawah</span>
+                </label>
+              ) : (
+                <div />
+              )}
+            </div>
+
+            {kind === 'barcode' && (
+              <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                <span>Margin (px):</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={36}
+                  value={barMargin}
+                  onChange={(e) => setBarMargin(Number(e.target.value))}
+                  className="range range-xs range-primary max-w-[140px]"
+                />
+                <span className="font-mono font-semibold text-[var(--text-primary)]">{barMargin}</span>
+                <span className="ml-auto hidden sm:inline">
+                  {BARCODE_1D_TYPES.find((t) => t.id === barcodeType)?.note}
+                </span>
+              </div>
+            )}
+
+            {freshSecretKey && (
+              <label className="flex items-center gap-2.5 p-2.5 rounded-xl ui-well cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={useFreshKeyInPlayground}
+                  onChange={(e) => setUseFreshKeyInPlayground(e.target.checked)}
+                  className="checkbox checkbox-xs checkbox-primary"
+                />
+                <span className="text-xs text-[var(--text-primary)]">
+                  Uji dengan API Key yang baru dibuat (melacak kuota &amp; hit Anda)
+                </span>
+              </label>
+            )}
+
+            {/* Generated Endpoint URL box */}
+            <div className="ui-well rounded-xl p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                  URL API Siap Pakai (GET)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void copyText('playground-url', publicShareUrl, 'URL API')}
+                    className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-primary"
+                  >
+                    {copiedId === 'playground-url' ? (
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Salin URL</span>
+                  </button>
+                  <a
+                    href={runtimeFetchUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Buka</span>
+                  </a>
+                </div>
+              </div>
+              <div className="font-mono text-[11px] sm:text-xs text-[var(--text-primary)] break-all leading-relaxed select-all">
+                {publicShareUrl}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Live Rendered Output Preview */}
+        <div className="lg:col-span-5 ui-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-[var(--text-primary)]">
+                Pratinjau Respons API
+              </h2>
+              <p className="text-xs text-[var(--text-muted)]">
+                Diambil langsung dari <code className="font-mono">{endpointPath}</code>
+              </p>
+            </div>
+            <span className="font-mono text-[11px] font-semibold px-2.5 py-1 rounded-lg ui-well text-[var(--accent-readable)] uppercase">
+              {outputFormat}
+            </span>
+          </div>
+
+          <div
+            className="min-h-[240px] rounded-xl border border-dashed ui-divider flex items-center justify-center p-5 relative overflow-hidden"
+            style={{
+              backgroundImage: transparentBg
+                ? 'linear-gradient(45deg, rgba(148,163,184,0.16) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.16) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.16) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.16) 75%)'
+                : undefined,
+              backgroundSize: transparentBg ? '16px 16px' : undefined,
+              backgroundPosition: transparentBg ? '0 0, 0 8px, 8px -8px, -8px 0px' : undefined,
+            }}
+          >
+            {previewLoading && !previewObjectUrl ? (
+              <div className="flex flex-col items-center gap-2 text-xs text-[var(--text-muted)]">
+                <RefreshCw className="w-5 h-5 animate-spin text-[var(--accent)]" aria-hidden="true" />
+                <span>Menghasilkan gambar...</span>
+              </div>
+            ) : previewError ? (
+              <div className="flex flex-col items-center text-center gap-2 max-w-xs">
+                <AlertCircle className="w-6 h-6 text-red-500" aria-hidden="true" />
+                <p className="text-xs font-medium text-red-500 leading-relaxed">{previewError}</p>
+              </div>
+            ) : previewObjectUrl ? (
+              <img
+                src={previewObjectUrl}
+                alt={`Pratinjau ${kind === 'qr' ? 'QR Code' : 'Barcode 1D'} dari API`}
+                className="max-w-full max-h-[240px] object-contain rounded-lg shadow-sm"
+              />
+            ) : null}
+          </div>
+
+          {previewMeta && (
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="ui-well rounded-xl py-2 px-2">
+                <div className="text-[10px] text-[var(--text-muted)]">Tier Aktif</div>
+                <div className="font-mono text-xs font-bold text-[var(--text-primary)] uppercase">
+                  {previewMeta.tier || 'public'}
+                </div>
+              </div>
+              <div className="ui-well rounded-xl py-2 px-2">
+                <div className="text-[10px] text-[var(--text-muted)]">Sisa / Menit</div>
+                <div className="font-mono text-xs font-bold text-[var(--accent-readable)]">
+                  {previewMeta.remaining ?? '-'}
+                </div>
+              </div>
+              <div className="ui-well rounded-xl py-2 px-2">
+                <div className="text-[10px] text-[var(--text-muted)]">Batas / Menit</div>
+                <div className="font-mono text-xs font-bold text-[var(--text-primary)]">
+                  {previewMeta.limit ?? '-'}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* User API Key Management */}
+      <div className="ui-panel rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+              <span>API Key Pengguna</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Buat kunci pribadi (<code className="font-mono">gk_live_...</code>) untuk mendapatkan
+              batas kuota lebih tinggi dan memantau jumlah pemakaian API Anda.
+            </p>
+          </div>
+          {user && (
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs font-semibold px-3 py-1.5 rounded-xl ui-well text-[var(--text-primary)]">
+                Total Hit:{' '}
+                <strong className="font-mono text-[var(--accent-readable)]">
+                  {totalUserRequests.toLocaleString('id-ID')}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshKeys()}
+                disabled={loadingKeys}
+                className="btn btn-xs h-8 min-h-0 px-2.5 rounded-xl ui-btn ui-btn-secondary"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${loadingKeys ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>Segarkan</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {!user ? (
+          <div className="ui-well rounded-xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <span className="w-10 h-10 rounded-xl ui-btn-primary text-white flex items-center justify-center shrink-0">
+                <Lock className="w-4 h-4" aria-hidden="true" />
+              </span>
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-[var(--text-primary)]">
+                  Masuk Akun untuk Membuat API Key Pribadi
+                </div>
+                <p className="text-xs text-[var(--text-muted)] leading-relaxed max-w-xl">
+                  Tanpa akun, Anda tetap bisa langsung memakai API publik ({limits.publicPerMin}{' '}
+                  req/menit). Masuk akun gratis untuk membuat API Key pribadi ({limits.userPerMin}{' '}
+                  req/menit, atau {limits.premiumPerMin} req/menit untuk Premium) dengan pelacakan
+                  penggunaan.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAccountModal}
+              className="btn btn-sm h-10 min-h-0 px-4 rounded-xl ui-btn ui-btn-primary shrink-0"
+            >
+              Masuk / Daftar Akun
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* Create new key form */}
+            <form onSubmit={handleCreateKey} className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                type="text"
+                value={newKeyName}
+                onChange={(e) => setNewKeyName(e.target.value)}
+                maxLength={60}
+                placeholder="Nama kunci, mis. Spreadsheet Gudang atau Website Toko"
+                className="flex-1 h-10 px-3.5 rounded-xl text-sm ui-input"
+              />
+              <button
+                type="submit"
+                disabled={creatingKey || keys.length >= limits.maxActiveKeys}
+                className="btn btn-sm h-10 min-h-0 px-4 rounded-xl ui-btn ui-btn-primary shrink-0"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {creatingKey
+                    ? 'Membuat...'
+                    : `Buat API Key (${keys.length}/${limits.maxActiveKeys})`}
+                </span>
+              </button>
+            </form>
+
+            {/* Newly created secret banner (shown once) */}
+            {freshSecretKey && (
+              <div className="rounded-xl p-4 border border-emerald-500/40 bg-emerald-500/10 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Simpan API Key ini sekarang — hanya ditampilkan satu kali!</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFreshSecretKey(null);
+                      setUseFreshKeyInPlayground(false);
+                    }}
+                    className="text-[11px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    Tutup
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <code className="flex-1 font-mono text-xs px-3 py-2 rounded-lg ui-well text-[var(--text-primary)] break-all select-all">
+                    {freshSecretKey}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('fresh-secret', freshSecretKey, 'API Key')}
+                    className="btn btn-xs h-9 min-h-0 px-3 rounded-lg ui-btn ui-btn-primary shrink-0"
+                  >
+                    {copiedId === 'fresh-secret' ? (
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>Salin Kunci</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Active Keys List */}
+            {keys.length === 0 ? (
+              <div className="ui-well rounded-xl p-5 text-center text-xs text-[var(--text-muted)]">
+                Belum ada API Key aktif. Buat kunci pertama Anda di atas untuk kuota hingga{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {limits.currentTierPerMin} req/menit
+                </strong>
+                .
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {keys.map((item) => (
+                  <div
+                    key={item.id}
+                    className="ui-well rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-[var(--text-primary)] truncate">
+                          {item.name}
+                        </span>
+                        <code className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-readable)]">
+                          {item.keyPrefix}
+                        </code>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                        <span>
+                          Total permintaan:{' '}
+                          <strong className="font-mono text-[var(--text-primary)]">
+                            {item.requestCount.toLocaleString('id-ID')}
+                          </strong>
+                        </span>
+                        <span>Terakhir dipakai: {formatDateTimeShort(item.lastUsedAt)}</span>
+                        <span>Dibuat: {formatDateTimeShort(item.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {confirmRevokeId === item.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={revokingId === item.id}
+                            onClick={() => void handleRevokeKey(item.id)}
+                            className="btn btn-xs h-8 min-h-0 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white border-0"
+                          >
+                            {revokingId === item.id ? 'Mencabut...' : 'Ya, Cabut'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRevokeId(null)}
+                            className="btn btn-xs h-8 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary"
+                          >
+                            Batal
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(item.id)}
+                          className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-secondary text-red-500"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Cabut</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Tutorials & Code Examples */}
+      <div className="ui-panel rounded-2xl p-5 sm:p-6 space-y-5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base sm:text-lg font-bold text-[var(--text-primary)]">
+              Tutorial &amp; Contoh Integrasi Siap Pakai
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
+              Pilih platform tujuan Anda untuk menyalin rumus atau potongan kode yang langsung jalan.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-1 p-1 rounded-xl ui-well">
+            {(
+              [
+                { id: 'excel', label: 'Excel', Icon: FileSpreadsheet },
+                { id: 'sheets', label: 'Google Sheets', Icon: FileSpreadsheet },
+                { id: 'html', label: 'HTML', Icon: Globe },
+                { id: 'javascript', label: 'JavaScript', Icon: Code2 },
+                { id: 'curl', label: 'cURL', Icon: Terminal },
+              ] as const
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTutorialTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+                  tutorialTab === id
+                    ? 'ui-mode-active'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {tutorialTab === 'excel' && (
+          <div className="space-y-4">
+            <div className="ui-well rounded-xl p-4 space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">
+              <div className="font-bold text-[var(--text-primary)]">
+                Langkah Menggunakan di Microsoft Excel (Microsoft 365 / Excel Web):
+              </div>
+              <ol className="list-decimal list-inside space-y-1">
+                <li>
+                  Isi teks, URL, atau kode produk di sel <code className="font-mono font-semibold">A2</code>{' '}
+                  (misalnya <code className="font-mono">https://gariskode.my.id</code> atau{' '}
+                  <code className="font-mono">SKU-1001</code>).
+                </li>
+                <li>
+                  Tempel rumus <code className="font-mono font-semibold">=IMAGE(...)</code> di sel{' '}
+                  <code className="font-mono font-semibold">B2</code> — pastikan memakai{' '}
+                  <code className="font-mono">format=png</code> (Excel tidak mendukung SVG di rumus IMAGE).
+                </li>
+                <li>
+                  Tarik rumus ke bawah untuk membuat ratusan QR Code / Barcode otomatis dari daftar baris Anda.
+                </li>
+              </ol>
+            </div>
+
+            <CodeSnippetCard
+              title="1. Rumus Excel — QR Code Publik (Tanpa API Key)"
+              code={snippets.excelQrPublic}
+              copied={copiedId === 'excel-qr-pub'}
+              onCopy={() => void copyText('excel-qr-pub', snippets.excelQrPublic, 'Rumus Excel QR')}
+            />
+            <CodeSnippetCard
+              title="2. Rumus Excel — QR Code dengan API Key Pengguna (Untuk Data Massal)"
+              code={snippets.excelQrKeyed}
+              copied={copiedId === 'excel-qr-key'}
+              onCopy={() =>
+                void copyText('excel-qr-key', snippets.excelQrKeyed, 'Rumus Excel QR + Key')
+              }
+            />
+            <CodeSnippetCard
+              title="3. Rumus Excel — Barcode 1D (CODE128 / EAN13)"
+              code={snippets.excelBarcode}
+              copied={copiedId === 'excel-1d'}
+              onCopy={() => void copyText('excel-1d', snippets.excelBarcode, 'Rumus Excel Barcode')}
+            />
+          </div>
+        )}
+
+        {tutorialTab === 'sheets' && (
+          <div className="space-y-4">
+            <div className="ui-well rounded-xl p-4 space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">
+              <div className="font-bold text-[var(--text-primary)]">
+                Langkah Menggunakan di Google Sheets:
+              </div>
+              <ol className="list-decimal list-inside space-y-1">
+                <li>
+                  Masukkan data (tautan atau nomor produk) pada kolom{' '}
+                  <code className="font-mono font-semibold">A</code> mulai baris 2.
+                </li>
+                <li>
+                  Tempel rumus <code className="font-mono font-semibold">=IMAGE(..., 1)</code> pada
+                  kolom <code className="font-mono font-semibold">B2</code>. Angka{' '}
+                  <code className="font-mono">1</code> membuat gambar otomatis menyesuaikan tinggi sel.
+                </li>
+                <li>
+                  Atur tinggi baris menjadi 90–120 piksel agar QR Code atau Barcode nyaman dipindai langsung dari layar.
+                </li>
+              </ol>
+            </div>
+
+            <CodeSnippetCard
+              title="1. Google Sheets — QR Code Otomatis"
+              code={snippets.sheetsQr}
+              copied={copiedId === 'sheets-qr'}
+              onCopy={() => void copyText('sheets-qr', snippets.sheetsQr, 'Rumus Google Sheets QR')}
+            />
+            <CodeSnippetCard
+              title="2. Google Sheets — Barcode 1D (EAN13)"
+              code={snippets.sheetsBarcode}
+              copied={copiedId === 'sheets-1d'}
+              onCopy={() =>
+                void copyText('sheets-1d', snippets.sheetsBarcode, 'Rumus Google Sheets Barcode')
+              }
+            />
+          </div>
+        )}
+
+        {tutorialTab === 'html' && (
+          <div className="space-y-4">
+            <div className="ui-well rounded-xl p-4 space-y-1.5 text-xs text-[var(--text-secondary)] leading-relaxed">
+              <div className="font-bold text-[var(--text-primary)]">
+                Menampilkan QR &amp; Barcode di Website Lain (HTML Murni):
+              </div>
+              <p>
+                API GarisKode mengirim header CORS &amp; Cross-Origin terbuka, sehingga Anda cukup
+                menempelkan URL endpoint ke atribut <code className="font-mono">src</code> pada tag{' '}
+                <code className="font-mono">&lt;img&gt;</code>. Gunakan{' '}
+                <code className="font-mono">format=svg</code> agar tetap tajam di semua ukuran layar
+                atau <code className="font-mono">format=png</code> untuk kompatibilitas cetak/email.
+              </p>
+            </div>
+
+            <CodeSnippetCard
+              title="Contoh Tag HTML <img> untuk QR Code & Barcode 1D"
+              code={snippets.htmlCode}
+              copied={copiedId === 'html-code'}
+              onCopy={() => void copyText('html-code', snippets.htmlCode, 'Kode HTML')}
+            />
+          </div>
+        )}
+
+        {tutorialTab === 'javascript' && (
+          <div className="space-y-4">
+            <div className="ui-well rounded-xl p-4 space-y-1.5 text-xs text-[var(--text-secondary)] leading-relaxed">
+              <div className="font-bold text-[var(--text-primary)]">
+                Integrasi di JavaScript / TypeScript / React / Node.js:
+              </div>
+              <p>
+                Anda bisa membentuk URL dinamis dengan{' '}
+                <code className="font-mono">URLSearchParams</code> untuk mode publik, atau memakai{' '}
+                <code className="font-mono">fetch()</code> dengan header{' '}
+                <code className="font-mono">X-API-Key</code> agar kunci rahasia tidak muncul di
+                string URL. Untuk produksi di website publik, simpan API Key di backend Anda.
+              </p>
+            </div>
+
+            <CodeSnippetCard
+              title="Contoh JavaScript (URL Dinamis & fetch dengan X-API-Key)"
+              code={snippets.jsCode}
+              copied={copiedId === 'js-code'}
+              onCopy={() => void copyText('js-code', snippets.jsCode, 'Kode JavaScript')}
+            />
+          </div>
+        )}
+
+        {tutorialTab === 'curl' && (
+          <div className="space-y-4">
+            <CodeSnippetCard
+              title="Contoh cURL (Terminal / Otomasi Server)"
+              code={snippets.curlCode}
+              copied={copiedId === 'curl-code'}
+              onCopy={() => void copyText('curl-code', snippets.curlCode, 'Perintah cURL')}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Full Parameter Reference */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="ui-panel rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm sm:text-base font-bold text-[var(--text-primary)]">
+              Referensi Parameter <code className="font-mono text-[var(--accent-readable)]">GET /api/qr</code>
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b ui-divider text-[var(--text-muted)]">
+                  <th className="py-2 pr-3 font-semibold">Param</th>
+                  <th className="py-2 pr-3 font-semibold">Default</th>
+                  <th className="py-2 font-semibold">Keterangan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">data*</td>
+                  <td className="py-2 pr-3 font-mono">wajib</td>
+                  <td className="py-2">Teks atau URL (maks 2048 karakter).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">format</td>
+                  <td className="py-2 pr-3 font-mono">png</td>
+                  <td className="py-2"><code className="font-mono">png</code> (Excel/Sheets/Web) atau <code className="font-mono">svg</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">size</td>
+                  <td className="py-2 pr-3 font-mono">300</td>
+                  <td className="py-2">Ukuran piksel (64–1000 publik, hingga 2048 Pro).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">margin</td>
+                  <td className="py-2 pr-3 font-mono">4</td>
+                  <td className="py-2">Quiet zone modul (0–12).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">ecc</td>
+                  <td className="py-2 pr-3 font-mono">M</td>
+                  <td className="py-2">Koreksi kesalahan: <code className="font-mono">L</code>, <code className="font-mono">M</code>, <code className="font-mono">Q</code>, <code className="font-mono">H</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">fg / bg</td>
+                  <td className="py-2 pr-3 font-mono">000000 / FFFFFF</td>
+                  <td className="py-2">Warna hex 6 digit tanpa tanda <code className="font-mono">#</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">transparent</td>
+                  <td className="py-2 pr-3 font-mono">0</td>
+                  <td className="py-2">Isi <code className="font-mono">1</code> untuk latar belakang transparan.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">key</td>
+                  <td className="py-2 pr-3 font-mono">opsional</td>
+                  <td className="py-2">API Key via query atau header <code className="font-mono">X-API-Key</code>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="ui-panel rounded-2xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display text-sm sm:text-base font-bold text-[var(--text-primary)]">
+              Referensi Parameter <code className="font-mono text-[var(--accent-readable)]">GET /api/barcode</code>
+            </h3>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b ui-divider text-[var(--text-muted)]">
+                  <th className="py-2 pr-3 font-semibold">Param</th>
+                  <th className="py-2 pr-3 font-semibold">Default</th>
+                  <th className="py-2 font-semibold">Keterangan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)] text-[var(--text-secondary)]">
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">data*</td>
+                  <td className="py-2 pr-3 font-mono">wajib</td>
+                  <td className="py-2">Kode produk/teks sesuai aturan simbologi (maks 128 karakter).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">type</td>
+                  <td className="py-2 pr-3 font-mono">CODE128</td>
+                  <td className="py-2">CODE128, EAN13, EAN8, UPC, CODE39, ITF14, MSI, pharmacode, codabar.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">format</td>
+                  <td className="py-2 pr-3 font-mono">png</td>
+                  <td className="py-2"><code className="font-mono">png</code> atau <code className="font-mono">svg</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">width</td>
+                  <td className="py-2 pr-3 font-mono">2</td>
+                  <td className="py-2">Ketebalan tiap batang dalam piksel (1–5).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">height</td>
+                  <td className="py-2 pr-3 font-mono">96</td>
+                  <td className="py-2">Tinggi batang piksel (32–240 publik, hingga 400 Pro).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">margin</td>
+                  <td className="py-2 pr-3 font-mono">12</td>
+                  <td className="py-2">Padding tepi piksel (0–48).</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">text</td>
+                  <td className="py-2 pr-3 font-mono">1</td>
+                  <td className="py-2"><code className="font-mono">1</code> tampilkan teks bawah, <code className="font-mono">0</code> sembunyikan.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">fg / bg / transparent</td>
+                  <td className="py-2 pr-3 font-mono">000000 / FFFFFF</td>
+                  <td className="py-2">Kustomisasi warna batang, latar, atau transparan (<code className="font-mono">1</code>).</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+interface CodeSnippetCardProps {
+  title: string;
+  code: string;
+  copied: boolean;
+  onCopy: () => void;
+}
+
+function CodeSnippetCard({ title, code, copied, onCopy }: CodeSnippetCardProps) {
+  return (
+    <div className="ui-well rounded-xl overflow-hidden border border-[var(--border-subtle)]">
+      <div className="px-3.5 py-2 border-b ui-divider flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-[var(--text-primary)]">{title}</span>
+        <button
+          type="button"
+          onClick={onCopy}
+          className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary shrink-0"
+        >
+          {copied ? (
+            <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+          ) : (
+            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
+          <span>{copied ? 'Disalin' : 'Salin'}</span>
+        </button>
+      </div>
+      <pre className="p-3.5 overflow-x-auto text-[11px] sm:text-xs font-mono text-[var(--text-primary)] leading-relaxed">
+        <code>{code}</code>
+      </pre>
+    </div>
+  );
+}
