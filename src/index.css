@@ -619,6 +619,29 @@ input[type="range"]::-moz-range-thumb {
   will-change: transform, opacity;
 }
 
+#gariskode-camera-region {
+  width: 100% !important;
+  height: 100% !important;
+  position: relative !important;
+  overflow: hidden !important;
+  border: none !important;
+  padding: 0 !important;
+}
+
+#gariskode-camera-region video {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  object-fit: cover !important;
+  display: block !important;
+  background: transparent !important;
+}
+
+#gariskode-camera-region #qr-shaded-region,
+#gariskode-camera-region img {
+  display: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

@@ -127,6 +127,7 @@ export function ScannerView({
   const fileDecoderMountId = 'gariskode-file-decoder';
 
   const cameraScannerRef = useRef<Html5Qrcode | null>(null);
+  const startAttemptRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const lastDecodedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
 
@@ -165,24 +166,47 @@ export function ScannerView({
     ]);
   }, []);
 
-  const stopCamera = useCallback(async () => {
-    const instance = cameraScannerRef.current;
-    if (!instance) {
-      setIsCameraActive(false);
-      return;
-    }
-    try {
-      if (instance.isScanning) {
-        await instance.stop();
+  const releaseVideoTracks = useCallback(() => {
+    const container = document.getElementById(cameraMountId);
+    if (!container) return;
+    const videos = container.querySelectorAll('video');
+    videos.forEach((video) => {
+      const stream = video.srcObject as MediaStream | null;
+      if (stream) {
+        stream.getTracks().forEach((track) => {
+          try {
+            track.stop();
+          } catch {
+            // Ignore track stop errors
+          }
+        });
+        video.srcObject = null;
       }
-      instance.clear();
-    } catch {
-      // Ignore cleanup errors
-    } finally {
-      cameraScannerRef.current = null;
-      setIsCameraActive(false);
-    }
+    });
   }, []);
+
+  const stopCamera = useCallback(async () => {
+    startAttemptRef.current += 1;
+    const instance = cameraScannerRef.current;
+    cameraScannerRef.current = null;
+    if (instance) {
+      try {
+        if (instance.isScanning) {
+          await instance.stop();
+        }
+        instance.clear();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    releaseVideoTracks();
+    const container = document.getElementById(cameraMountId);
+    if (container) {
+      container.innerHTML = '';
+    }
+    setIsCameraActive(false);
+    setIsStartingCamera(false);
+  }, [releaseVideoTracks]);
 
   /**
    * Captures the active camera <video> frame onto a canvas so even live camera scans
@@ -201,11 +225,162 @@ export function ScannerView({
     return canvas;
   }, []);
 
+  const ensureVideoPlayback = useCallback(async () => {
+    const container = document.getElementById(cameraMountId);
+    const video = container?.querySelector('video');
+    if (!video) return;
+
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.playsInline = true;
+    video.muted = true;
+    video.autoplay = true;
+    video.style.width = '100%';
+    video.style.height = '100%';
+    video.style.objectFit = 'cover';
+    video.style.display = 'block';
+
+    try {
+      await video.play();
+    } catch {
+      // Retry once metadata arrives
+    }
+
+    if (video.readyState >= 2 && video.videoWidth > 0) return;
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        video.removeEventListener('loadedmetadata', onReady);
+        video.removeEventListener('playing', onReady);
+        window.clearTimeout(timer);
+        resolve();
+      };
+      const onReady = () => {
+        void video.play().catch(() => {});
+        finish();
+      };
+      const timer = window.setTimeout(finish, 1800);
+      video.addEventListener('loadedmetadata', onReady, { once: true });
+      video.addEventListener('playing', onReady, { once: true });
+    });
+  }, []);
+
   const startCamera = useCallback(
     async (facing: 'environment' | 'user' = cameraFacing) => {
       await stopCamera();
+      const attemptId = ++startAttemptRef.current;
       setCameraError(null);
       setIsStartingCamera(true);
+
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        setIsStartingCamera(false);
+        setCameraError(
+          !window.isSecureContext
+            ? 'Akses kamera membutuhkan koneksi aman (HTTPS). Buka situs melalui HTTPS atau gunakan Unggah Foto.'
+            : 'Browser ini tidak mendukung akses kamera langsung. Gunakan Unggah Foto untuk memindai.'
+        );
+        return;
+      }
+
+      // Wait for React to render the visible camera container with non-zero layout dimensions
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve());
+        });
+      });
+
+      if (attemptId !== startAttemptRef.current) {
+        return;
+      }
+
+      const mountEl = document.getElementById(cameraMountId);
+      if (!mountEl) {
+        setIsStartingCamera(false);
+        setCameraError('Area tampilan kamera belum siap. Silakan coba lagi.');
+        return;
+      }
+      mountEl.innerHTML = '';
+
+      const scanConfig = {
+        fps: 10,
+        disableFlip: false,
+        qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+          const minEdge = Math.min(viewfinderWidth, viewfinderHeight);
+          if (minEdge <= 70) {
+            const safe = Math.max(50, Math.floor(minEdge * 0.8));
+            return { width: safe, height: safe };
+          }
+          const edge = Math.max(50, Math.min(260, Math.floor(minEdge * 0.74)));
+          return {
+            width: Math.min(edge, Math.max(50, viewfinderWidth - 8)),
+            height: Math.min(edge, Math.max(50, viewfinderHeight - 8)),
+          };
+        },
+      };
+
+      const onDecodedSuccess = async (
+        decodedText: string,
+        decodedResult: { result?: { format?: { formatName?: string } } }
+      ) => {
+        const now = Date.now();
+        if (
+          lastDecodedRef.current.text === decodedText &&
+          now - lastDecodedRef.current.at < 2600
+        ) {
+          return;
+        }
+        lastDecodedRef.current = { text: decodedText, at: now };
+        const formatName =
+          decodedResult?.result?.format?.formatName || 'Barcode / QR';
+
+        // Snapshot live video frame for exact 100% visual & structural analysis
+        const frameCanvas = captureCameraFrameCanvas();
+        let fullAnalysis: DetectedCodeAnalysis | null = null;
+        if (frameCanvas) {
+          fullAnalysis = await detectAndCloneFromImage(frameCanvas, fileDecoderMountId);
+        }
+        if (!fullAnalysis) {
+          const fallback = detectFormatFromRawText(decodedText);
+          if (fallback) {
+            const appFormat = mapScannerFormatToAppFormat(formatName);
+            fullAnalysis = {
+              ...fallback,
+              format: appFormat,
+              clonedConfig: {
+                ...fallback.clonedConfig,
+                format: appFormat,
+              },
+            };
+          }
+        }
+
+        if (fullAnalysis) {
+          setActiveAnalysis(fullAnalysis);
+        }
+        setLockFlashKey((k) => k + 1);
+
+        pushScanRecord({
+          decodedText,
+          formatName: fullAnalysis?.formatLabel ?? formatName,
+          source: 'camera',
+          analysis: fullAnalysis ?? undefined,
+        });
+        onNotify(
+          `Terdeteksi ${fullAnalysis?.formatLabel ?? formatName}. Siap dibuat ulang 100%!`,
+          'success'
+        );
+      };
+
+      const onDecodedMiss = () => {
+        // Normal per-frame miss while aiming camera
+      };
 
       try {
         const scanner = new Html5Qrcode(cameraMountId, {
@@ -214,86 +389,145 @@ export function ScannerView({
         });
         cameraScannerRef.current = scanner;
 
-        await scanner.start(
-          { facingMode: facing },
-          {
-            fps: 10,
-            qrbox: { width: 240, height: 200 },
-            aspectRatio: 1.333,
-          },
-          async (decodedText, decodedResult) => {
-            const now = Date.now();
-            if (
-              lastDecodedRef.current.text === decodedText &&
-              now - lastDecodedRef.current.at < 2600
-            ) {
-              return;
-            }
-            lastDecodedRef.current = { text: decodedText, at: now };
-            const formatName =
-              decodedResult?.result?.format?.formatName || 'Barcode / QR';
+        try {
+          await scanner.start(
+            { facingMode: facing },
+            scanConfig,
+            onDecodedSuccess,
+            onDecodedMiss
+          );
+        } catch (primaryErr) {
+          const primaryMsg = String(primaryErr ?? '').toLowerCase();
+          const isPermissionDenied =
+            primaryMsg.includes('notallowed') ||
+            primaryMsg.includes('permission') ||
+            primaryMsg.includes('denied');
 
-            // Snapshot live video frame for exact 100% visual & structural analysis
-            const frameCanvas = captureCameraFrameCanvas();
-            let fullAnalysis: DetectedCodeAnalysis | null = null;
-            if (frameCanvas) {
-              fullAnalysis = await detectAndCloneFromImage(frameCanvas, fileDecoderMountId);
-            }
-            if (!fullAnalysis) {
-              const fallback = detectFormatFromRawText(decodedText);
-              if (fallback) {
-                const appFormat = mapScannerFormatToAppFormat(formatName);
-                fullAnalysis = {
-                  ...fallback,
-                  format: appFormat,
-                  clonedConfig: {
-                    ...fallback.clonedConfig,
-                    format: appFormat,
-                  },
-                };
-              }
-            }
-
-            if (fullAnalysis) {
-              setActiveAnalysis(fullAnalysis);
-            }
-            setLockFlashKey((k) => k + 1);
-
-            pushScanRecord({
-              decodedText,
-              formatName: fullAnalysis?.formatLabel ?? formatName,
-              source: 'camera',
-              analysis: fullAnalysis ?? undefined,
-            });
-            onNotify(
-              `Terdeteksi ${fullAnalysis?.formatLabel ?? formatName}. Siap dibuat ulang 100%!`,
-              'success'
-            );
-          },
-          () => {
-            // Normal per-frame miss while aiming camera
+          if (isPermissionDenied) {
+            throw primaryErr;
           }
-        );
+
+          // Fallback: enumerate physical cameras and pick the matching lens ID
+          const cameras = await Html5Qrcode.getCameras();
+          if (!cameras || cameras.length === 0) {
+            throw primaryErr;
+          }
+
+          const preferRear = facing === 'environment';
+          const matchedCamera =
+            cameras.find((cam) => {
+              const label = (cam.label || '').toLowerCase();
+              return preferRear
+                ? label.includes('back') ||
+                    label.includes('rear') ||
+                    label.includes('environment') ||
+                    label.includes('belakang')
+                : label.includes('front') ||
+                    label.includes('user') ||
+                    label.includes('depan') ||
+                    label.includes('face');
+            }) ?? (preferRear ? cameras[cameras.length - 1] : cameras[0]);
+
+          await scanner.start(
+            matchedCamera.id,
+            scanConfig,
+            onDecodedSuccess,
+            onDecodedMiss
+          );
+        }
+
+        if (attemptId !== startAttemptRef.current) {
+          try {
+            if (scanner.isScanning) {
+              await scanner.stop();
+            }
+            scanner.clear();
+          } catch {
+            // Ignore stale start cleanup errors
+          }
+          releaseVideoTracks();
+          return;
+        }
+
+        await ensureVideoPlayback();
+
+        if (attemptId !== startAttemptRef.current) {
+          return;
+        }
 
         setIsCameraActive(true);
       } catch (err) {
+        if (attemptId !== startAttemptRef.current) {
+          return;
+        }
+        const staleScanner = cameraScannerRef.current;
         cameraScannerRef.current = null;
+        if (staleScanner) {
+          try {
+            if (staleScanner.isScanning) {
+              await staleScanner.stop();
+            }
+            staleScanner.clear();
+          } catch {
+            // Ignore cleanup errors
+          }
+        }
+        releaseVideoTracks();
         setIsCameraActive(false);
-        const msg =
-          err instanceof Error && err.message.toLowerCase().includes('permission')
-            ? 'Izin kamera ditolak. Izinkan akses kamera di browser atau unggah foto barcode/QR.'
-            : 'Kamera tidak tersedia pada perangkat atau diblokir oleh browser. Gunakan Unggah Foto untuk deteksi & kloning 100%.';
+
+        const errText =
+          err instanceof Error
+            ? `${err.name} ${err.message}`.toLowerCase()
+            : String(err ?? '').toLowerCase();
+
+        let msg =
+          'Kamera tidak dapat dibuka pada perangkat ini. Pastikan izin kamera aktif atau gunakan Unggah Foto untuk deteksi & kloning 100%.';
+        if (
+          errText.includes('notallowed') ||
+          errText.includes('permission') ||
+          errText.includes('denied')
+        ) {
+          msg =
+            'Izin kamera ditolak. Aktifkan izin kamera di pengaturan browser lalu coba lagi, atau gunakan Unggah Foto.';
+        } else if (
+          errText.includes('notreadable') ||
+          errText.includes('trackstart') ||
+          errText.includes('in use') ||
+          errText.includes('could not start video')
+        ) {
+          msg =
+            'Kamera sedang dipakai aplikasi lain atau gagal dimulai. Tutup aplikasi kamera lain lalu coba lagi.';
+        } else if (
+          errText.includes('notfound') ||
+          errText.includes('no camera') ||
+          errText.includes('requested device not found')
+        ) {
+          msg =
+            'Kamera tidak ditemukan pada perangkat ini. Gunakan Unggah Foto untuk deteksi & kloning 100%.';
+        }
         setCameraError(msg);
       } finally {
-        setIsStartingCamera(false);
+        if (attemptId === startAttemptRef.current) {
+          setIsStartingCamera(false);
+        }
       }
     },
-    [cameraFacing, captureCameraFrameCanvas, onNotify, pushScanRecord, stopCamera]
+    [
+      cameraFacing,
+      captureCameraFrameCanvas,
+      ensureVideoPlayback,
+      onNotify,
+      pushScanRecord,
+      releaseVideoTracks,
+      stopCamera,
+    ]
   );
 
   useEffect(() => {
     return () => {
+      startAttemptRef.current += 1;
       const instance = cameraScannerRef.current;
+      cameraScannerRef.current = null;
       if (instance) {
         try {
           if (instance.isScanning) {
@@ -304,10 +538,10 @@ export function ScannerView({
         } catch {
           // Ignore unmount cleanup errors
         }
-        cameraScannerRef.current = null;
       }
+      releaseVideoTracks();
     };
-  }, []);
+  }, [releaseVideoTracks]);
 
   const analyzeUploadedFile = useCallback(
     async (file: File) => {
@@ -834,10 +1068,23 @@ export function ScannerView({
             <div className="p-4 sm:p-5 bg-[var(--stage-bg)]">
               <div
                 className={`relative rounded-xl overflow-hidden bg-slate-950 ${
-                  isCameraActive ? 'min-h-[260px] sm:min-h-[300px]' : 'hidden'
+                  isCameraActive || isStartingCamera
+                    ? 'h-[300px] sm:h-[360px]'
+                    : 'hidden'
                 }`}
               >
                 <div id={cameraMountId} className="w-full h-full" />
+                {isStartingCamera && !isCameraActive && (
+                  <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-slate-950/85 text-white px-4 text-center">
+                    <RefreshCw
+                      className="w-6 h-6 animate-spin text-[var(--accent)]"
+                      aria-hidden="true"
+                    />
+                    <p className="text-xs sm:text-sm font-medium">
+                      Menghubungkan ke kamera...
+                    </p>
+                  </div>
+                )}
                 {isCameraActive && (
                   <AnimatedScannerOverlay
                     variant="camera"
@@ -847,7 +1094,7 @@ export function ScannerView({
                 )}
               </div>
 
-              {!isCameraActive && (
+              {!isCameraActive && !isStartingCamera && (
                 <div className="min-h-[210px] rounded-xl border border-dashed ui-divider flex flex-col items-center justify-center text-center px-5 py-6">
                   {/* Animated Optical Scanner Preview Reticle */}
                   <div className="relative w-40 h-24 rounded-xl ui-well flex items-center justify-center mb-3.5 overflow-hidden">
