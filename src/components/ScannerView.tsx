@@ -10,6 +10,7 @@ import {
   ExternalLink,
   FileCode2,
   ImageUp,
+  Lock,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -17,7 +18,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { BarcodeConfig, BarcodeFormat } from '../types/barcode';
+import type { BarcodeConfig, BarcodeFormat, FeatureKey } from '../types/barcode';
 import {
   exportBarcodeAsPng,
   exportBarcodeAsSvg,
@@ -48,6 +49,8 @@ interface ScannerViewProps {
   onApplyClonedConfig: (clonedConfig: BarcodeConfig) => void;
   onUseScannedInStudio: (value: string, format: BarcodeFormat) => void;
   onOpenDynamicSlug: (slug: string) => void;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -115,8 +118,11 @@ export function ScannerView({
   onApplyClonedConfig,
   onUseScannedInStudio,
   onOpenDynamicSlug,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: ScannerViewProps) {
+  const canScannerClone = hasFeature('scanner_clone');
   const cameraMountId = 'gariskode-camera-region';
   const fileDecoderMountId = 'gariskode-file-decoder';
 
@@ -521,34 +527,61 @@ export function ScannerView({
               <button
                 type="button"
                 onClick={async () => {
+                  if (!canScannerClone) {
+                    onRequirePremium('scanner_clone');
+                    return;
+                  }
                   const ok = await exportBarcodeAsPng(activeAnalysis.clonedConfig, 2);
                   if (ok) onNotify('PNG hasil kloning 100% berhasil diunduh.', 'success');
                 }}
                 className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
               >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                {canScannerClone ? (
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                )}
                 <span>PNG 2×</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
+                  if (!canScannerClone) {
+                    onRequirePremium('scanner_clone');
+                    return;
+                  }
                   const ok = exportBarcodeAsSvg(activeAnalysis.clonedConfig);
                   if (ok) onNotify('SVG vektor hasil kloning 100% berhasil diunduh.', 'success');
                 }}
                 className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
               >
-                <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                {canScannerClone ? (
+                  <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                )}
                 <span>SVG</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => onApplyClonedConfig(activeAnalysis.clonedConfig)}
+                onClick={() => {
+                  if (!canScannerClone) {
+                    onRequirePremium('scanner_clone');
+                    return;
+                  }
+                  onApplyClonedConfig(activeAnalysis.clonedConfig);
+                }}
                 className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
               >
-                <span>Buat Sama Persis 100% di Studio</span>
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                {!canScannerClone && <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                <span>
+                  {canScannerClone
+                    ? 'Buat Sama Persis 100% di Studio'
+                    : 'Kloning 100% · Pro'}
+                </span>
+                {canScannerClone && <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
               </button>
             </div>
           </div>
@@ -995,10 +1028,17 @@ export function ScannerView({
                         {item.analysis ? (
                           <button
                             type="button"
-                            onClick={() => onApplyClonedConfig(item.analysis!.clonedConfig)}
+                            onClick={() => {
+                              if (!canScannerClone) {
+                                onRequirePremium('scanner_clone');
+                                return;
+                              }
+                              onApplyClonedConfig(item.analysis!.clonedConfig);
+                            }}
                             className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-primary"
                           >
-                            <span>Kloning 100%</span>
+                            {!canScannerClone && <Lock className="w-3 h-3" aria-hidden="true" />}
+                            <span>{canScannerClone ? 'Kloning 100%' : 'Kloning · Pro'}</span>
                           </button>
                         ) : (
                           <button

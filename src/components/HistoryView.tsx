@@ -4,11 +4,18 @@ import {
   Bookmark,
   FileCode2,
   Image as ImageIcon,
+  Lock,
   Search,
   Trash2,
 } from 'lucide-react';
 import { SYMBOLOGIES } from '../data/barcodePresets';
-import type { BarcodeConfig, BarcodeFormat, PngScale, SavedBarcodeItem } from '../types/barcode';
+import type {
+  BarcodeConfig,
+  BarcodeFormat,
+  FeatureKey,
+  PngScale,
+  SavedBarcodeItem,
+} from '../types/barcode';
 import { exportBarcodeAsPng, exportBarcodeAsSvg } from '../utils/barcodeEngine';
 import { BarcodeSvg } from './BarcodeSvg';
 import { ThemedSelect } from './ThemedSelect';
@@ -20,6 +27,8 @@ interface HistoryViewProps {
   onRemoveItem: (id: string) => void;
   onClearAll: () => void;
   onGoToStudio: () => void;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -43,10 +52,15 @@ export function HistoryView({
   onRemoveItem,
   onClearAll,
   onGoToStudio,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: HistoryViewProps) {
   const [query, setQuery] = useState('');
   const [formatFilter, setFormatFilter] = useState<'ALL' | BarcodeFormat>('ALL');
+  const canExportSvg = hasFeature('export_svg');
+  const effectivePngScale: PngScale =
+    !hasFeature('export_png_hd') && pngScale > 1 ? 1 : pngScale;
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -209,8 +223,8 @@ export function HistoryView({
                     <button
                       type="button"
                       onClick={async () => {
-                        const ok = await exportBarcodeAsPng(item.config, pngScale);
-                        if (ok) onNotify(`PNG ${item.label} diunduh.`, 'success');
+                        const ok = await exportBarcodeAsPng(item.config, effectivePngScale);
+                        if (ok) onNotify(`PNG ${effectivePngScale}× (${item.label}) diunduh.`, 'success');
                       }}
                       title="Unduh PNG"
                       className="btn btn-xs h-7 min-h-0 px-2 text-xs rounded-lg ui-btn ui-btn-ghost"
@@ -221,13 +235,21 @@ export function HistoryView({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!canExportSvg) {
+                          onRequirePremium('export_svg');
+                          return;
+                        }
                         const ok = exportBarcodeAsSvg(item.config);
                         if (ok) onNotify(`SVG ${item.label} diunduh.`, 'success');
                       }}
-                      title="Unduh SVG"
+                      title={canExportSvg ? 'Unduh SVG' : 'Ekspor SVG khusus Premium'}
                       className="btn btn-xs h-7 min-h-0 px-2 text-xs rounded-lg ui-btn ui-btn-ghost"
                     >
-                      <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      {canExportSvg ? (
+                        <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                      )}
                       <span>SVG</span>
                     </button>
                     <button

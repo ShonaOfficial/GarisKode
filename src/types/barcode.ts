@@ -154,6 +154,15 @@ export type RobotsMetaPolicy =
   | 'index, nofollow'
   | 'noindex, nofollow';
 
+import type {
+  DurationUnit,
+  FeatureAccessMap,
+  PlanTier,
+  PremiumPackage,
+} from '../../server/planHelpers';
+
+export type { DurationUnit, FeatureAccessMap, FeatureKey, PlanTier, PremiumPackage } from '../../server/planHelpers';
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -161,6 +170,12 @@ export interface AuthUser {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  planTier: PlanTier;
+  effectivePlan: PlanTier;
+  premiumExpiresAt: string | null;
+  isPremiumActive: boolean;
+  isPremiumLifetime: boolean;
+  isPremiumExpired: boolean;
   hasPassword?: boolean;
   createdAt: string;
 }
@@ -172,6 +187,12 @@ export interface AdminUserSummary {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  planTier: PlanTier;
+  effectivePlan: PlanTier;
+  premiumExpiresAt: string | null;
+  isPremiumActive: boolean;
+  isPremiumLifetime: boolean;
+  isPremiumExpired: boolean;
   isEnvPinnedAdmin: boolean;
   createdAt: string;
 }
@@ -194,6 +215,10 @@ export interface SiteSettings {
   robotsTxtContent: string;
   announcementEnabled: boolean;
   announcementText: string;
+  featureAccess: FeatureAccessMap;
+  premiumPackages: PremiumPackage[];
+  paymentContactNote: string;
+  paymentContactUrl: string;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -209,6 +234,10 @@ export interface PublicSiteConfig {
   gaMeasurementId: string;
   announcementEnabled: boolean;
   announcementText: string;
+  featureAccess: FeatureAccessMap;
+  premiumPackages: PremiumPackage[];
+  paymentContactNote: string;
+  paymentContactUrl: string;
 }
 
 export interface AppNotification {
@@ -220,4 +249,5 @@ export interface AppNotification {
   read: boolean;
   createdAt: string;
 }
+
 

@@ -13,6 +13,7 @@ import {
   Frame,
   Grid2x2,
   ImagePlus,
+  Lock,
   Maximize2,
   Printer,
   QrCode,
@@ -33,6 +34,7 @@ import type {
   BarcodeConfig,
   BarcodeFormat,
   DynamicQrLink,
+  FeatureKey,
   PngScale,
   QrVersionOption,
 } from '../types/barcode';
@@ -80,6 +82,9 @@ interface StudioViewProps {
   onRemoveDynamicLink: (id: string) => void;
   onTestDynamicScan: (slug: string) => void;
   onOpenScannerTest: () => void;
+  isSignedIn: boolean;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -96,6 +101,9 @@ export function StudioView({
   onRemoveDynamicLink,
   onTestDynamicScan,
   onOpenScannerTest,
+  isSignedIn,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: StudioViewProps) {
   const [activeDrawer, setActiveDrawer] = useState<StudioDrawerTab>('none');
@@ -146,6 +154,27 @@ export function StudioView({
       setActiveDrawer('none');
     }
   }, [isQr, activeDrawer]);
+
+  const canColorGradient = hasFeature('studio_color_gradient');
+  const canLogo = hasFeature('studio_logo');
+  const canFrame = hasFeature('studio_frame');
+  const canQrStyle = hasFeature('studio_qr_style');
+  const canLayout1d = hasFeature('studio_layout_1d');
+  const canDynamicQr = hasFeature('studio_qr_dynamic');
+  const canExportSvg = hasFeature('export_svg');
+  const canExportPngHd = hasFeature('export_png_hd');
+  const canExportPdfA4 = hasFeature('export_pdf_a4');
+  const canExportZip = hasFeature('export_zip');
+  const canCloudHistory = !isSignedIn || hasFeature('cloud_history');
+
+  const effectivePngScale: PngScale = !canExportPngHd && pngScale > 1 ? 1 : pngScale;
+
+  useEffect(() => {
+    if (activeDrawer === 'color' && !canColorGradient) setActiveDrawer('none');
+    if (activeDrawer === 'logo' && !canLogo) setActiveDrawer('none');
+    if (activeDrawer === 'frame' && !canFrame) setActiveDrawer('none');
+    if (activeDrawer === 'layout' && !isQr && !canLayout1d) setActiveDrawer('none');
+  }, [activeDrawer, canColorGradient, canFrame, canLayout1d, canLogo, isQr]);
 
   const linearSymbologies = useMemo(
     () => SYMBOLOGIES.filter((s) => s.id !== 'QRCODE'),
@@ -254,6 +283,10 @@ export function StudioView({
   };
 
   const handleDownloadSvg = () => {
+    if (!canExportSvg) {
+      onRequirePremium('export_svg');
+      return;
+    }
     const ok = exportBarcodeAsSvg(config);
     if (ok) {
       onNotify('File vektor SVG berhasil diunduh.', 'success');
@@ -264,16 +297,20 @@ export function StudioView({
 
   const handleDownloadPng = async () => {
     setIsExportingPng(true);
-    const ok = await exportBarcodeAsPng(config, pngScale);
+    const ok = await exportBarcodeAsPng(config, effectivePngScale);
     setIsExportingPng(false);
     if (ok) {
-      onNotify(`Gambar PNG ${pngScale}× berhasil diunduh.`, 'success');
+      onNotify(`Gambar PNG ${effectivePngScale}× berhasil diunduh.`, 'success');
     } else {
       onNotify('Gagal mengekspor PNG. Periksa validitas kode.', 'error');
     }
   };
 
   const handleExportA4Pdf = async (copies = 12, cols: 2 | 3 | 4 = 3) => {
+    if (!canExportPdfA4) {
+      onRequirePremium('export_pdf_a4');
+      return;
+    }
     if (!renderResult.valid) return;
     setIsExportingPdf(true);
     const list = Array.from({ length: copies }, () => config);
@@ -296,11 +333,15 @@ export function StudioView({
   };
 
   const handleDownloadAllZip = async () => {
+    if (!canExportZip) {
+      onRequirePremium('export_zip');
+      return;
+    }
     if (!renderResult.valid) return;
     setIsExportingZip(true);
     try {
       const [pngBlob, pdfBlob] = await Promise.all([
-        renderBarcodeToPngBlob(config, pngScale),
+        renderBarcodeToPngBlob(config, effectivePngScale),
         generateSingleDesignPdfBlob(config, activeSymbology.name),
       ]);
       const svgResult = generateBarcodeSvgString(config);
@@ -311,14 +352,14 @@ export function StudioView({
       }
 
       const zip = new JSZip();
-      zip.file(buildExportFilename(config, 'png', pngScale), pngBlob);
+      zip.file(buildExportFilename(config, 'png', effectivePngScale), pngBlob);
       zip.file(buildExportFilename(config, 'svg'), svgResult.svgString);
       zip.file(buildExportFilename(config, 'pdf'), pdfBlob);
 
       const zipBlob = await zip.generateAsync({ type: 'blob' });
       const zipFilename = buildExportFilename(config, 'zip').replace('.zip', '_paket_lengkap.zip');
       triggerDownload(zipBlob, zipFilename);
-      onNotify(`Paket ZIP (PNG ${pngScale}×, SVG, dan PDF) berhasil diunduh.`, 'success');
+      onNotify(`Paket ZIP (PNG ${effectivePngScale}×, SVG, dan PDF) berhasil diunduh.`, 'success');
     } catch {
       onNotify('Gagal membuat arsip ZIP.', 'error');
     } finally {
@@ -327,6 +368,10 @@ export function StudioView({
   };
 
   const handleCopySvg = async () => {
+    if (!canExportSvg) {
+      onRequirePremium('export_svg');
+      return;
+    }
     const ok = await copyBarcodeSvgToClipboard(config);
     if (ok) {
       setCopiedType('svg');
@@ -338,10 +383,10 @@ export function StudioView({
   };
 
   const handleCopyPng = async () => {
-    const ok = await copyBarcodePngToClipboard(config, pngScale);
+    const ok = await copyBarcodePngToClipboard(config, effectivePngScale);
     if (ok) {
       setCopiedType('png');
-      onNotify(`Gambar PNG (${pngScale}×) disalin ke papan klip.`, 'success');
+      onNotify(`Gambar PNG (${effectivePngScale}×) disalin ke papan klip.`, 'success');
       setTimeout(() => setCopiedType(null), 1800);
     } else {
       onNotify('Browser tidak mendukung salin gambar langsung. Gunakan Unduh PNG.', 'error');
@@ -350,6 +395,10 @@ export function StudioView({
 
   const handleConfirmSave = () => {
     if (!renderResult.valid) return;
+    if (!canCloudHistory) {
+      onRequirePremium('cloud_history');
+      return;
+    }
     onSaveToHistory(config, saveLabel);
     setSaveLabel('');
     setShowSaveInput(false);
@@ -387,12 +436,28 @@ export function StudioView({
     config.background.toUpperCase() === '#FFFFFF' &&
     config.lineColor.toUpperCase() === '#4F46E5';
 
-  const scaledWidth = Math.round(renderResult.width * pngScale);
-  const scaledHeight = Math.round(renderResult.height * pngScale);
+  const scaledWidth = Math.round(renderResult.width * effectivePngScale);
+  const scaledHeight = Math.round(renderResult.height * effectivePngScale);
   const useCheckerSurface = config.transparentBg || forceCheckerboard;
   const zoomLabel = zoom === 'fit' ? '100%' : `${zoom}%`;
 
   const toggleDrawer = (tab: StudioDrawerTab) => {
+    if (tab === 'color' && !canColorGradient) {
+      onRequirePremium('studio_color_gradient');
+      return;
+    }
+    if (tab === 'logo' && !canLogo) {
+      onRequirePremium('studio_logo');
+      return;
+    }
+    if (tab === 'frame' && !canFrame) {
+      onRequirePremium('studio_frame');
+      return;
+    }
+    if (tab === 'layout' && !isQr && !canLayout1d) {
+      onRequirePremium('studio_layout_1d');
+      return;
+    }
     setActiveDrawer((prev) => (prev === tab ? 'none' : tab));
   };
 
@@ -742,14 +807,21 @@ export function StudioView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => updateConfig({ qrMode: 'dynamic' })}
-                    className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                      config.qrMode === 'dynamic'
+                    onClick={() => {
+                      if (!canDynamicQr) {
+                        onRequirePremium('studio_qr_dynamic');
+                        return;
+                      }
+                      updateConfig({ qrMode: 'dynamic' });
+                    }}
+                    className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
+                      config.qrMode === 'dynamic' && canDynamicQr
                         ? 'ui-seg-active'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    QR Dinamis
+                    {!canDynamicQr && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                    <span>QR Dinamis</span>
                   </button>
                 </div>
 
@@ -761,6 +833,10 @@ export function StudioView({
                   menuTitle="Ukuran Matriks QR"
                   value={String(config.qrVersion)}
                   onChange={(raw) => {
+                    if (!canQrStyle) {
+                      onRequirePremium('studio_qr_style');
+                      return;
+                    }
                     const next: QrVersionOption =
                       raw === 'auto' ? 'auto' : (parseInt(raw, 10) as QrVersionOption);
                     updateConfig({ qrVersion: next });
@@ -789,7 +865,7 @@ export function StudioView({
                 />
               </div>
 
-              {config.qrMode === 'dynamic' ? (
+              {config.qrMode === 'dynamic' && canDynamicQr ? (
                 <DynamicQrPanel
                   slug={config.dynamicSlug}
                   baseUrl={config.dynamicBaseUrl}
@@ -937,14 +1013,18 @@ export function StudioView({
                     : 'ui-btn-secondary'
                 }`}
               >
-                <span
-                  aria-hidden="true"
-                  className="w-3 h-3 rounded-full shrink-0"
-                  style={{
-                    background:
-                      'conic-gradient(#EF4444, #F59E0B, #10B981, #3B82F6, #8B5CF6, #EF4444)',
-                  }}
-                />
+                {canColorGradient ? (
+                  <span
+                    aria-hidden="true"
+                    className="w-3 h-3 rounded-full shrink-0"
+                    style={{
+                      background:
+                        'conic-gradient(#EF4444, #F59E0B, #10B981, #3B82F6, #8B5CF6, #EF4444)',
+                    }}
+                  />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
                 <span>{config.useGradient ? 'Gradasi' : 'Warna'}</span>
               </button>
             </div>
@@ -961,7 +1041,11 @@ export function StudioView({
                       : 'ui-btn-secondary'
                   }`}
                 >
-                  <ImagePlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {canLogo ? (
+                    <ImagePlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                  )}
                   <span>Logo</span>
                 </button>
               )}
@@ -975,7 +1059,11 @@ export function StudioView({
                     : 'ui-btn-secondary'
                 }`}
               >
-                <Frame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                {canFrame ? (
+                  <Frame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
                 <span>Bingkai</span>
               </button>
 
@@ -988,7 +1076,11 @@ export function StudioView({
                     : 'ui-btn-secondary'
                 }`}
               >
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                {!isQr && !canLayout1d ? (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                ) : (
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
                 <span>{isQr ? 'Gaya & Mata' : 'Tata Letak'}</span>
               </button>
             </div>
@@ -1017,6 +1109,8 @@ export function StudioView({
             onExportA4Pdf={handleExportA4Pdf}
             isExportingPdf={isExportingPdf}
             canExport={renderResult.valid}
+            hasFeature={hasFeature}
+            onRequirePremium={onRequirePremium}
             onNotify={onNotify}
           />
 
@@ -1045,8 +1139,12 @@ export function StudioView({
                 disabled={!renderResult.valid}
                 className="btn h-12 min-h-0 px-4 text-sm rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               >
-                <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Ekspor SVG</span>
+                {canExportSvg ? (
+                  <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
+                <span>{canExportSvg ? 'Ekspor SVG' : 'Ekspor SVG · Pro'}</span>
               </button>
             </div>
 
@@ -1056,11 +1154,17 @@ export function StudioView({
               disabled={!renderResult.valid || isExportingZip}
               className="w-full btn h-11 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary border-[var(--accent)]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             >
-              <Archive className="w-4 h-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
+              {canExportZip ? (
+                <Archive className="w-4 h-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              )}
               <span>
                 {isExportingZip
                   ? 'Mengemas PNG, SVG & PDF...'
-                  : 'Unduh Paket ZIP (PNG · SVG · PDF)'}
+                  : canExportZip
+                    ? 'Unduh Paket ZIP (PNG · SVG · PDF)'
+                    : 'Paket ZIP (PNG · SVG · PDF) · Pro'}
               </span>
             </button>
           </div>
@@ -1072,20 +1176,31 @@ export function StudioView({
               aria-label="Skala PNG"
               className="ui-well inline-flex items-center p-0.5 rounded-lg"
             >
-              {([1, 2, 4] as PngScale[]).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => onChangePngScale(s)}
-                  className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer tabular-nums ${
-                    pngScale === s
-                      ? 'ui-seg-active'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  {s}×
-                </button>
-              ))}
+              {([1, 2, 4] as PngScale[]).map((s) => {
+                const lockedScale = s > 1 && !canExportPngHd;
+                return (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => {
+                      if (lockedScale) {
+                        onRequirePremium('export_png_hd');
+                        return;
+                      }
+                      onChangePngScale(s);
+                    }}
+                    title={lockedScale ? `Resolusi HD ${s}× khusus Premium` : `Skala PNG ${s}×`}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer tabular-nums inline-flex items-center gap-1 ${
+                      effectivePngScale === s
+                        ? 'ui-seg-active'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span>{s}×</span>
+                    {lockedScale && <Lock className="w-2.5 h-2.5 opacity-75" aria-hidden="true" />}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="flex flex-wrap items-center gap-1">
@@ -1096,7 +1211,11 @@ export function StudioView({
                 title="Unduh lembar stiker A4 siap cetak (12 stiker)"
                 className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
               >
-                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                {canExportPdfA4 ? (
+                  <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                )}
                 <span>{isExportingPdf ? 'PDF...' : 'PDF A4'}</span>
               </button>
 
@@ -1122,19 +1241,31 @@ export function StudioView({
               >
                 {copiedType === 'svg' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                ) : (
+                ) : canExportSvg ? (
                   <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
                 )}
                 <span>SVG</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setShowSaveInput((v) => !v)}
+                onClick={() => {
+                  if (!canCloudHistory) {
+                    onRequirePremium('cloud_history');
+                    return;
+                  }
+                  setShowSaveInput((v) => !v);
+                }}
                 disabled={!renderResult.valid}
                 className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
               >
-                <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                {canCloudHistory ? (
+                  <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                )}
                 <span>Simpan</span>
               </button>
             </div>

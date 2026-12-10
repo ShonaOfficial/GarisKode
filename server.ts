@@ -33,9 +33,17 @@ import {
   updateUserName,
   updateUserPasswordHash,
   updateUserRole,
+  updateUserSubscription,
   upsertGoogleUser,
   verifyAndConsumePasswordReset,
 } from './server/cloudflareStore.ts';
+import {
+  calculatePremiumExpirationIso,
+  clampDurationValue,
+  formatDurationLabel,
+  sanitizeDurationUnit,
+  type PlanTier,
+} from './server/planHelpers.ts';
 import {
   applySiteSettingsToHtml,
   buildAdsTxtOutput,
@@ -1035,6 +1043,16 @@ app.post('/api/user-data/history', requireAllowedOrigin, async (req, res) => {
       res.status(401).json({ error: 'Autentikasi diperlukan.' });
       return;
     }
+    const settings = await getSiteSettings();
+    const publicUser = toPublicUser(user);
+    if (settings.featureAccess.cloud_history === 'premium' && !publicUser.isPremiumActive) {
+      res.status(403).json({
+        error: 'Fitur Sinkronisasi Riwayat Cloud khusus pengguna Premium.',
+        code: 'PREMIUM_REQUIRED',
+        featureKey: 'cloud_history',
+      });
+      return;
+    }
     const body = (req.body || {}) as {
       id?: unknown;
       label?: unknown;
@@ -1277,6 +1295,90 @@ app.patch('/api/admin/users/:id/role', requireAllowedOrigin, async (req, res) =>
     console.error('Update user role error:', err);
     res.status(500).json({
       error: err instanceof D1ConfigError ? err.message : 'Gagal mengubah peran pengguna.',
+    });
+  }
+});
+
+app.patch('/api/admin/users/:id/subscription', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const targetId = req.params['id'];
+    if (!targetId) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+
+    const target = await findUserById(targetId);
+    if (!target) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      planTier?: unknown;
+      durationValue?: unknown;
+      durationUnit?: unknown;
+      lifetime?: unknown;
+      mode?: unknown;
+    };
+
+    const nextPlan: PlanTier = body.planTier === 'premium' ? 'premium' : 'free';
+    if (body.planTier !== 'free' && body.planTier !== 'premium') {
+      res.status(400).json({ error: 'Tipe paket harus free atau premium.' });
+      return;
+    }
+
+    let nextExpiresAt: string | null = null;
+    if (nextPlan === 'premium') {
+      const lifetime = Boolean(body.lifetime);
+      const unit = sanitizeDurationUnit(body.durationUnit);
+      const value = clampDurationValue(body.durationValue, unit);
+      const extendFrom =
+        body.mode === 'extend' && target.planTier === 'premium' ? target.premiumExpiresAt : null;
+      nextExpiresAt = calculatePremiumExpirationIso({
+        durationValue: value,
+        durationUnit: unit,
+        lifetime,
+        extendFrom,
+      });
+
+      const updated = await updateUserSubscription(target.id, 'premium', nextExpiresAt);
+      if (!updated) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+
+      const durationText = lifetime ? 'Tanpa Batas (Selamanya)' : formatDurationLabel(value, unit);
+      await createUserNotification(updated.id, {
+        title: 'Paket Premium Diaktifkan',
+        message: `Admin mengaktifkan paket Premium (${durationText}) untuk akun Anda.`,
+        tone: 'success',
+        category: 'account',
+      });
+
+      res.json({ user: toPublicUser(updated) });
+      return;
+    }
+
+    const updated = await updateUserSubscription(target.id, 'free', null);
+    if (!updated) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    await createUserNotification(updated.id, {
+      title: 'Status Paket Diperbarui',
+      message: 'Paket akun Anda diatur ke paket Free oleh Admin.',
+      tone: 'info',
+      category: 'account',
+    });
+
+    res.json({ user: toPublicUser(updated) });
+  } catch (err) {
+    console.error('Update user subscription error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memperbarui paket pengguna.',
     });
   }
 });

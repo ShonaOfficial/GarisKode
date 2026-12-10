@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS users (
   google_sub TEXT UNIQUE,
   password_hash TEXT,
   role TEXT NOT NULL DEFAULT 'user',
+  plan_tier TEXT NOT NULL DEFAULT 'free',
+  premium_expires_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );

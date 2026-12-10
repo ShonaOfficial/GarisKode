@@ -3,18 +3,20 @@ import JSZip from 'jszip';
 import {
   Archive,
   Contact,
+  Crown,
   Download,
   FileCode2,
   FileSpreadsheet,
   Image as ImageIcon,
   Layers,
+  Lock,
   Printer,
   Shuffle,
   SlidersHorizontal,
   Upload,
 } from 'lucide-react';
 import { SYMBOLOGIES } from '../data/barcodePresets';
-import type { BarcodeConfig, PngScale } from '../types/barcode';
+import type { BarcodeConfig, FeatureKey, PngScale } from '../types/barcode';
 import {
   exportBarcodeAsPng,
   exportBarcodeAsSvg,
@@ -34,6 +36,8 @@ interface BatchViewProps {
   onEditStyleInStudio: () => void;
   onOpenItemInStudio: (value: string) => void;
   onOpenConfigInStudio: (config: BarcodeConfig) => void;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -101,10 +105,16 @@ export function BatchView({
   onEditStyleInStudio,
   onOpenItemInStudio,
   onOpenConfigInStudio,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: BatchViewProps) {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
-  const [batchMode, setBatchMode] = useState<BatchMode>('vcard');
+  const canBatchVcard = hasFeature('batch_vcard');
+  const canBatchGeneral = hasFeature('batch_generator');
+  const [batchMode, setBatchMode] = useState<BatchMode>(() =>
+    !canBatchVcard && canBatchGeneral ? 'general' : 'vcard'
+  );
   const [zipFormat, setZipFormat] = useState<'png' | 'svg'>('png');
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
@@ -369,35 +379,43 @@ export function BatchView({
             aria-label="Mode generator batch"
             className="ui-well inline-flex p-1 rounded-xl"
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={batchMode === 'vcard'}
-              onClick={() => setBatchMode('vcard')}
-              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
-                batchMode === 'vcard'
-                  ? 'ui-seg-active'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Contact className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Kartu Nama & vCard</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={batchMode === 'general'}
-              onClick={() => setBatchMode('general')}
-              className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
-                batchMode === 'general'
-                  ? 'ui-seg-active'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Daftar Kode & CSV</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={batchMode === 'vcard'}
+                onClick={() => setBatchMode('vcard')}
+                className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  batchMode === 'vcard'
+                    ? 'ui-seg-active'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {!canBatchVcard ? (
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                ) : (
+                  <Contact className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>Kartu Nama & vCard</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={batchMode === 'general'}
+                onClick={() => setBatchMode('general')}
+                className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  batchMode === 'general'
+                    ? 'ui-seg-active'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {!canBatchGeneral ? (
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                ) : (
+                  <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>Daftar Kode & CSV</span>
+              </button>
+            </div>
 
           <button
             type="button"
@@ -408,7 +426,7 @@ export function BatchView({
             <span>Gaya Studio</span>
           </button>
 
-          {batchMode === 'general' && (
+          {batchMode === 'general' && canBatchGeneral && (
             <>
               <button
                 type="button"
@@ -473,12 +491,58 @@ export function BatchView({
       </div>
 
       {batchMode === 'vcard' ? (
-        <VCardBatchWorkspace
-          studioConfig={baseConfig}
-          pngScale={pngScale}
-          onOpenConfigInStudio={onOpenConfigInStudio}
-          onNotify={onNotify}
-        />
+        canBatchVcard ? (
+          <VCardBatchWorkspace
+            studioConfig={baseConfig}
+            pngScale={pngScale}
+            onOpenConfigInStudio={onOpenConfigInStudio}
+            onNotify={onNotify}
+          />
+        ) : (
+          <div className="ui-panel rounded-3xl p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 animate-fade-in">
+            <div className="w-12 h-12 rounded-2xl ui-well flex items-center justify-center mx-auto">
+              <Crown className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                Generator Kartu Nama Massal (vCard) Termasuk Paket Premium
+              </h2>
+              <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
+                Buat ratusan QR vCard 3.0 &amp; ID Card karyawan sekaligus dengan impor CSV, file kontak .vcf, PDF A4, dan unduhan arsip ZIP.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onRequirePremium('batch_vcard')}
+              className="btn h-11 min-h-0 px-5 text-sm rounded-xl ui-btn ui-btn-primary"
+            >
+              <Crown className="w-4 h-4" aria-hidden="true" />
+              <span>Lihat Paket Premium</span>
+            </button>
+          </div>
+        )
+      ) : !canBatchGeneral ? (
+        <div className="ui-panel rounded-3xl p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 animate-fade-in">
+          <div className="w-12 h-12 rounded-2xl ui-well flex items-center justify-center mx-auto">
+            <Crown className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+              Generator Massal &amp; Impor CSV Termasuk Paket Premium
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
+              Impor daftar kode CSV hingga 80 baris sekaligus, buat label produk massal, dan ekspor serentak ke ZIP, SVG Sheet, atau PDF A4.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onRequirePremium('batch_generator')}
+            className="btn h-11 min-h-0 px-5 text-sm rounded-xl ui-btn ui-btn-primary"
+          >
+            <Crown className="w-4 h-4" aria-hidden="true" />
+            <span>Lihat Paket Premium</span>
+          </button>
+        </div>
       ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Input & CSV Importer Panel */}

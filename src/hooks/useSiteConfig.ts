@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
+import {
+  cloneDefaultPremiumPackages,
+  DEFAULT_FEATURE_ACCESS,
+  DEFAULT_PAYMENT_CONTACT_NOTE,
+} from '../../server/planHelpers';
 import type { PublicSiteConfig } from '../types/barcode';
 import { parseApiJson } from '../utils/apiClient';
 
@@ -14,6 +19,10 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   gaMeasurementId: '',
   announcementEnabled: false,
   announcementText: '',
+  featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+  premiumPackages: cloneDefaultPremiumPackages(),
+  paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
+  paymentContactUrl: '',
 };
 
 export function useSiteConfig() {
@@ -29,7 +38,17 @@ export function useSiteConfig() {
       }
       const data = await parseApiJson<{ config?: PublicSiteConfig }>(res);
       if (data.config) {
-        setSiteConfig(data.config);
+        setSiteConfig({
+          ...DEFAULT_PUBLIC_CONFIG,
+          ...data.config,
+          featureAccess: {
+            ...DEFAULT_FEATURE_ACCESS,
+            ...(data.config.featureAccess ?? {}),
+          },
+          premiumPackages: Array.isArray(data.config.premiumPackages)
+            ? data.config.premiumPackages
+            : DEFAULT_PUBLIC_CONFIG.premiumPackages,
+        });
       }
     } catch {
       // Keep default site config cleanly

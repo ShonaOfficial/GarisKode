@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_BARCODE_CONFIG } from '../data/barcodePresets';
-import type { AuthUser, BarcodeConfig, SavedBarcodeItem } from '../types/barcode';
+import type { AuthUser, BarcodeConfig, FeatureKey, SavedBarcodeItem } from '../types/barcode';
 import { parseApiJson } from '../utils/apiClient';
 
 const STORAGE_KEY = 'gariskode_saved_history_v1';
@@ -100,7 +100,10 @@ function loadFromStorage(): SavedBarcodeItem[] {
   }
 }
 
-export function useBarcodeHistory(user: AuthUser | null = null) {
+export function useBarcodeHistory(
+  user: AuthUser | null = null,
+  onPremiumRequired?: (featureKey: FeatureKey) => void
+) {
   const [guestItems, setGuestItems] = useState<SavedBarcodeItem[]>(() => loadFromStorage());
   const [accountItems, setAccountItems] = useState<SavedBarcodeItem[] | null>(null);
 
@@ -161,13 +164,27 @@ export function useBarcodeHistory(user: AuthUser | null = null) {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(newItem),
-        });
+        })
+          .then(async (res) => {
+            if (res.status === 403) {
+              const data = await parseApiJson<{ code?: string }>(res);
+              if (data.code === 'PREMIUM_REQUIRED') {
+                setAccountItems((prev) =>
+                  (prev ?? []).filter((entry) => entry.id !== newItem.id)
+                );
+                onPremiumRequired?.('cloud_history');
+              }
+            }
+          })
+          .catch(() => {
+            // Keep silent on transient offline write
+          });
       } else {
         setGuestItems((prev) => [newItem, ...prev]);
       }
       return newItem;
     },
-    [user]
+    [onPremiumRequired, user]
   );
 
   const removeItem = useCallback(

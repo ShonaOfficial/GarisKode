@@ -4,6 +4,7 @@ import {
   Check,
   Cloud,
   Copy,
+  Crown,
   KeyRound,
   LogOut,
   Mail,
@@ -13,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { AuthUser, StorageMode } from '../types/barcode';
+import { formatRemainingPlanLabel } from '../utils/featureAccess';
 
 interface AccountModalProps {
   open: boolean;
@@ -39,6 +41,7 @@ interface AccountModalProps {
   onStartGoogleReset: () => void;
   onClaimAdmin: () => Promise<AuthUser>;
   onOpenAdminPanel: () => void;
+  onOpenPricingModal: () => void;
   onUpdateProfileName: (name: string) => Promise<AuthUser>;
   onRequestPasswordReset: (
     email: string
@@ -80,6 +83,7 @@ export function AccountModal({
   onStartGoogleReset,
   onClaimAdmin,
   onOpenAdminPanel,
+  onOpenPricingModal,
   onUpdateProfileName,
   onRequestPasswordReset,
   onConfirmPasswordReset,
@@ -549,6 +553,36 @@ export function AccountModal({
               </div>
             </div>
 
+            {/* Subscription Status Card */}
+            <div className="ui-well rounded-2xl p-3.5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5 tabular-nums">
+                  <Crown
+                    className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{formatRemainingPlanLabel(user)}</span>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  {user.role === 'admin' || user.isPremiumActive
+                    ? 'Seluruh fitur Premium & ekspor profesional aktif di akun ini.'
+                    : user.isPremiumExpired
+                      ? 'Masa aktif Premium telah berakhir. Perpanjang untuk membuka fitur Pro.'
+                      : 'Lihat pilihan paket Premium harian, bulanan, atau tahunan.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenPricingModal();
+                }}
+                className="btn btn-sm h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary shrink-0"
+              >
+                {user.isPremiumActive ? 'Detail Paket' : 'Lihat Paket'}
+              </button>
+            </div>
+
             {user.role === 'admin' && (
               <div className="ui-well rounded-2xl p-3.5 flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -847,10 +881,33 @@ export function AccountModal({
                   </button>
 
                   {showGoogleSetupHint && !googleOAuthConfigured && (
-                    <p className="text-[11px] text-amber-300 leading-relaxed">
-                      Pastikan <code className="font-mono">GOOGLE_CLIENT_ID</code> dan{' '}
-                      <code className="font-mono">GOOGLE_CLIENT_SECRET</code> sudah diisi di Secrets / Cloudflare Worker Variables.
-                    </p>
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-[var(--text-secondary)] space-y-1.5">
+                      <p className="font-semibold text-amber-300">
+                        Google OAuth belum aktif di server/domain ini:
+                      </p>
+                      <p>
+                        Isi <code className="font-mono text-[var(--accent-readable)]">GOOGLE_CLIENT_ID</code> dan{' '}
+                        <code className="font-mono text-[var(--accent-readable)]">GOOGLE_CLIENT_SECRET</code> sebagai{' '}
+                        <strong>Secret</strong> di <strong>Cloudflare Worker → Settings → Variables and Secrets</strong> (atau AI Studio Secrets), lalu pastikan Redirect URI terdaftar:
+                      </p>
+                      <div className="flex items-center gap-1.5">
+                        <code className="flex-1 truncate px-2 py-1 rounded-lg bg-black/25 font-mono text-[10px]">
+                          {callbackUrl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={handleCopyCallback}
+                          aria-label="Salin Redirect URI"
+                          className="px-2 py-1 rounded-lg ui-btn ui-btn-secondary text-[10px]"
+                        >
+                          {copiedCallback ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </div>
 

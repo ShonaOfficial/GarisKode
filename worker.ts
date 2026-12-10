@@ -1,5 +1,15 @@
 import { connect } from 'cloudflare:sockets';
 import {
+  calculatePremiumExpirationIso,
+  clampDurationValue,
+  formatDurationLabel,
+  resolveEffectiveUserPlan,
+  sanitizeDurationUnit,
+  sanitizeFeatureAccessMap,
+  sanitizePremiumPackages,
+  type PlanTier,
+} from './server/planHelpers.ts';
+import {
   DEFAULT_SITE_SETTINGS,
   applySiteSettingsToHtml,
   buildAdsTxtOutput,
@@ -53,6 +63,8 @@ interface StoredUser {
   googleSub: string | null;
   passwordHash: string | null;
   role: UserRole;
+  planTier: PlanTier;
+  premiumExpiresAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -64,6 +76,12 @@ interface PublicUser {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  planTier: PlanTier;
+  effectivePlan: PlanTier;
+  premiumExpiresAt: string | null;
+  isPremiumActive: boolean;
+  isPremiumLifetime: boolean;
+  isPremiumExpired: boolean;
   hasPassword: boolean;
   createdAt: string;
 }
@@ -644,15 +662,23 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       google_sub TEXT UNIQUE,
       password_hash TEXT,
       role TEXT NOT NULL DEFAULT 'user',
+      plan_tier TEXT NOT NULL DEFAULT 'free',
+      premium_expires_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )`
   );
-  try {
-    await runD1(env, `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message.toLowerCase() : '';
-    if (!msg.includes('duplicate column')) throw err;
+  for (const alterSql of [
+    `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`,
+    `ALTER TABLE users ADD COLUMN plan_tier TEXT NOT NULL DEFAULT 'free'`,
+    `ALTER TABLE users ADD COLUMN premium_expires_at TEXT`,
+  ]) {
+    try {
+      await runD1(env, alterSql);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (!msg.includes('duplicate column')) throw err;
+    }
   }
   await runD1(
     env,
@@ -840,13 +866,25 @@ function effectiveRole(env: WorkerEnv, user: Pick<StoredUser, 'email' | 'role'>)
 }
 
 function toPublicUser(env: WorkerEnv, user: StoredUser): PublicUser {
+  const role = effectiveRole(env, user);
+  const plan = resolveEffectiveUserPlan({
+    role,
+    planTier: user.planTier,
+    premiumExpiresAt: user.premiumExpiresAt,
+  });
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     avatarUrl: user.avatarUrl,
     provider: user.provider,
-    role: effectiveRole(env, user),
+    role,
+    planTier: plan.planTier,
+    effectivePlan: plan.effectivePlan,
+    premiumExpiresAt: plan.premiumExpiresAt,
+    isPremiumActive: plan.isPremiumActive,
+    isPremiumLifetime: plan.isPremiumLifetime,
+    isPremiumExpired: plan.isPremiumExpired,
     hasPassword: Boolean(user.passwordHash),
     createdAt: user.createdAt,
   };
@@ -861,6 +899,8 @@ interface D1UserRow {
   google_sub: string | null;
   password_hash: string | null;
   role?: string | null;
+  plan_tier?: string | null;
+  premium_expires_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -875,6 +915,8 @@ function mapUser(row: D1UserRow): StoredUser {
     googleSub: row.google_sub ?? null,
     passwordHash: row.password_hash ?? null,
     role: row.role === 'admin' ? 'admin' : 'user',
+    planTier: row.plan_tier === 'premium' ? 'premium' : 'free',
+    premiumExpiresAt: row.premium_expires_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -884,7 +926,7 @@ async function findUserByEmail(env: WorkerEnv, email: string): Promise<StoredUse
   await ensureSchema(env);
   const rows = await runD1<D1UserRow>(
     env,
-    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
+    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
     [email.trim().toLowerCase()]
   );
   return rows[0] ? mapUser(rows[0]) : null;
@@ -894,7 +936,7 @@ async function findUserById(env: WorkerEnv, id: string): Promise<StoredUser | nu
   await ensureSchema(env);
   const rows = await runD1<D1UserRow>(
     env,
-    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
+    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
     [id]
   );
   return rows[0] ? mapUser(rows[0]) : null;
@@ -904,7 +946,7 @@ async function findUserByGoogleSub(env: WorkerEnv, sub: string): Promise<StoredU
   await ensureSchema(env);
   const rows = await runD1<D1UserRow>(
     env,
-    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
+    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
     [sub]
   );
   return rows[0] ? mapUser(rows[0]) : null;
@@ -1042,9 +1084,12 @@ async function loadSiteSettings(env: WorkerEnv): Promise<SiteSettingsRecord> {
     );
     if (!rows[0]?.settings_json) return { ...DEFAULT_SITE_SETTINGS };
     const parsed = JSON.parse(rows[0].settings_json) as Partial<SiteSettingsRecord>;
+    const featureAccess = sanitizeFeatureAccessMap(parsed.featureAccess);
     return {
       ...DEFAULT_SITE_SETTINGS,
       ...parsed,
+      featureAccess,
+      premiumPackages: sanitizePremiumPackages(parsed.premiumPackages, featureAccess),
       updatedBy: rows[0].updated_by ?? parsed.updatedBy ?? null,
       updatedAt: rows[0].updated_at ?? parsed.updatedAt ?? DEFAULT_SITE_SETTINGS.updatedAt,
     };
@@ -1251,6 +1296,8 @@ export default {
             googleSub: null,
             passwordHash: await hashPassword(password),
             role: isEnvAdmin(env, email) ? 'admin' : 'user',
+            planTier: 'free',
+            premiumExpiresAt: null,
             createdAt: now,
             updatedAt: now,
           };
@@ -1258,8 +1305,8 @@ export default {
           await ensureSchema(env);
           await runD1(
             env,
-            `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               newUser.id,
               newUser.email,
@@ -1269,6 +1316,8 @@ export default {
               newUser.googleSub,
               newUser.passwordHash,
               newUser.role,
+              newUser.planTier,
+              newUser.premiumExpiresAt,
               newUser.createdAt,
               newUser.updatedAt,
             ]
@@ -1743,13 +1792,15 @@ export default {
               googleSub: profile.sub,
               passwordHash: null,
               role: isEnvAdmin(env, cleanEmail) ? 'admin' : 'user',
+              planTier: 'free',
+              premiumExpiresAt: null,
               createdAt: now,
               updatedAt: now,
             };
             await runD1(
               env,
-              `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 user.id,
                 user.email,
@@ -1759,6 +1810,8 @@ export default {
                 user.googleSub,
                 user.passwordHash,
                 user.role,
+                user.planTier,
+                user.premiumExpiresAt,
                 user.createdAt,
                 user.updatedAt,
               ]
@@ -1919,6 +1972,18 @@ export default {
         if (method === 'POST' && pathname === '/api/user-data/history') {
           const user = await resolveSessionUser(request, env);
           if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const settings = await loadSiteSettings(env);
+          const publicUser = toPublicUser(env, user);
+          if (settings.featureAccess.cloud_history === 'premium' && !publicUser.isPremiumActive) {
+            return jsonResponse(
+              {
+                error: 'Fitur Sinkronisasi Riwayat Cloud khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'cloud_history',
+              },
+              403
+            );
+          }
           const body = await readJsonBody(request);
           const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `saved-${Date.now()}`;
           const label =
@@ -2048,7 +2113,7 @@ export default {
           }
           const rows = await runD1<D1UserRow>(
             env,
-            'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users ORDER BY created_at ASC LIMIT 200'
+            'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users ORDER BY created_at ASC LIMIT 200'
           );
           return jsonResponse({
             users: rows.map((row) => {
@@ -2093,6 +2158,79 @@ export default {
           ]);
           const updated = await findUserById(env, target.id);
           return jsonResponse({ user: updated ? toPublicUser(env, updated) : null });
+        }
+
+        if (
+          method === 'PATCH' &&
+          pathname.startsWith('/api/admin/users/') &&
+          pathname.endsWith('/subscription')
+        ) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse(
+              { error: 'Hanya Admin website yang dapat mengatur paket pengguna.' },
+              403
+            );
+          }
+          const targetId = decodeURIComponent(
+            pathname.slice('/api/admin/users/'.length, -'/subscription'.length)
+          );
+          if (!targetId) return jsonResponse({ error: 'ID pengguna tidak valid.' }, 400);
+          const target = await findUserById(env, targetId);
+          if (!target) return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+
+          const body = await readJsonBody(request);
+          if (body.planTier !== 'free' && body.planTier !== 'premium') {
+            return jsonResponse({ error: 'Tipe paket harus free atau premium.' }, 400);
+          }
+
+          const now = new Date().toISOString();
+          if (body.planTier === 'premium') {
+            const lifetime = Boolean(body.lifetime);
+            const unit = sanitizeDurationUnit(body.durationUnit);
+            const value = clampDurationValue(body.durationValue, unit);
+            const extendFrom =
+              body.mode === 'extend' && target.planTier === 'premium' ? target.premiumExpiresAt : null;
+            const expiresAt = calculatePremiumExpirationIso({
+              durationValue: value,
+              durationUnit: unit,
+              lifetime,
+              extendFrom,
+            });
+            await runD1(
+              env,
+              'UPDATE users SET plan_tier = ?, premium_expires_at = ?, updated_at = ? WHERE id = ?',
+              ['premium', expiresAt, now, target.id]
+            );
+            const updated = await findUserById(env, target.id);
+            if (!updated) return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+            const durationText = lifetime
+              ? 'Tanpa Batas (Selamanya)'
+              : formatDurationLabel(value, unit);
+            await createNotification(env, updated.id, {
+              title: 'Paket Premium Diaktifkan',
+              message: `Admin mengaktifkan paket Premium (${durationText}) untuk akun Anda.`,
+              tone: 'success',
+              category: 'account',
+            });
+            return jsonResponse({ user: toPublicUser(env, updated) });
+          }
+
+          await runD1(
+            env,
+            'UPDATE users SET plan_tier = ?, premium_expires_at = NULL, updated_at = ? WHERE id = ?',
+            ['free', now, target.id]
+          );
+          const updated = await findUserById(env, target.id);
+          if (!updated) return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+          await createNotification(env, updated.id, {
+            title: 'Status Paket Diperbarui',
+            message: 'Paket akun Anda diatur ke paket Free oleh Admin.',
+            tone: 'info',
+            category: 'account',
+          });
+          return jsonResponse({ user: toPublicUser(env, updated) });
         }
 
         if (

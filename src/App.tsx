@@ -16,6 +16,7 @@ import { BatchView } from './components/BatchView';
 import { DynamicRedirectModal } from './components/DynamicRedirectModal';
 import { GuideView } from './components/GuideView';
 import { HistoryView } from './components/HistoryView';
+import { PricingModal } from './components/PricingModal';
 import { ScannerView } from './components/ScannerView';
 import { StudioView } from './components/StudioView';
 import { TopBar } from './components/TopBar';
@@ -31,10 +32,12 @@ import type {
   BarcodeConfig,
   BarcodeFormat,
   DynamicQrLink,
+  FeatureKey,
   PngScale,
   UiTheme,
 } from './types/barcode';
 import type { RenderResult } from './utils/barcodeEngine';
+import { hasFeatureAccess } from './utils/featureAccess';
 
 interface ToastState {
   id: number;
@@ -107,6 +110,8 @@ export default function App() {
   const [autoTestScanner, setAutoTestScanner] = useState(false);
   const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [pricingModalOpen, setPricingModalOpen] = useState(false);
+  const [lockedFeatureKey, setLockedFeatureKey] = useState<FeatureKey | null>(null);
   const [googleResetFlowActive, setGoogleResetFlowActive] = useState(false);
   const [initialResetEmail, setInitialResetEmail] = useState<string | null>(null);
   const [initialResetCode, setInitialResetCode] = useState<string | null>(null);
@@ -120,7 +125,26 @@ export default function App() {
 
   const auth = useAuth();
   const { siteConfig, setSiteConfig } = useSiteConfig();
-  const { items: historyItems, saveItem, removeItem, clearAll } = useBarcodeHistory(auth.user);
+
+  const hasFeature = useCallback(
+    (key: FeatureKey) => hasFeatureAccess(auth.user, siteConfig.featureAccess, key),
+    [auth.user, siteConfig.featureAccess]
+  );
+
+  const handleRequirePremium = useCallback((key: FeatureKey) => {
+    setLockedFeatureKey(key);
+    setPricingModalOpen(true);
+  }, []);
+
+  const handleOpenPricing = useCallback(() => {
+    setLockedFeatureKey(null);
+    setPricingModalOpen(true);
+  }, []);
+
+  const { items: historyItems, saveItem, removeItem, clearAll } = useBarcodeHistory(
+    auth.user,
+    handleRequirePremium
+  );
   const {
     notifications,
     unreadCount,
@@ -367,6 +391,7 @@ export default function App() {
         }}
         user={auth.user}
         onOpenAccountModal={() => setAccountModalOpen(true)}
+        onOpenPricingModal={handleOpenPricing}
       />
 
       {siteConfig.announcementEnabled && siteConfig.announcementText && (
@@ -393,6 +418,9 @@ export default function App() {
             onRemoveDynamicLink={removeDynamicLink}
             onTestDynamicScan={handleTestDynamicScan}
             onOpenScannerTest={handleOpenScannerTest}
+            isSignedIn={Boolean(auth.user)}
+            hasFeature={hasFeature}
+            onRequirePremium={handleRequirePremium}
             onNotify={notify}
           />
         )}
@@ -405,6 +433,8 @@ export default function App() {
             onApplyClonedConfig={handleApplyClonedConfig}
             onUseScannedInStudio={handleUseScannedInStudio}
             onOpenDynamicSlug={handleTestDynamicScan}
+            hasFeature={hasFeature}
+            onRequirePremium={handleRequirePremium}
             onNotify={notify}
           />
         )}
@@ -416,6 +446,8 @@ export default function App() {
             onEditStyleInStudio={() => setActiveView('studio')}
             onOpenItemInStudio={handleOpenBatchItemInStudio}
             onOpenConfigInStudio={handleLoadInStudio}
+            hasFeature={hasFeature}
+            onRequirePremium={handleRequirePremium}
             onNotify={notify}
           />
         )}
@@ -428,6 +460,8 @@ export default function App() {
             onRemoveItem={removeItem}
             onClearAll={clearAll}
             onGoToStudio={() => setActiveView('studio')}
+            hasFeature={hasFeature}
+            onRequirePremium={handleRequirePremium}
             onNotify={notify}
           />
         )}
@@ -542,6 +576,7 @@ export default function App() {
         onStartGoogleReset={handleStartGoogleReset}
         onClaimAdmin={auth.claimAdminAccess}
         onOpenAdminPanel={() => setActiveView('admin')}
+        onOpenPricingModal={handleOpenPricing}
         onUpdateProfileName={auth.updateProfileName}
         onRequestPasswordReset={auth.requestPasswordReset}
         onConfirmPasswordReset={auth.confirmPasswordReset}
@@ -549,6 +584,22 @@ export default function App() {
         onResetPasswordViaGoogle={auth.resetPasswordViaGoogle}
         onLogout={auth.logout}
         onNotify={notify}
+      />
+
+      {/* Free vs Premium Packages Modal */}
+      <PricingModal
+        open={pricingModalOpen}
+        onClose={() => {
+          setPricingModalOpen(false);
+          setLockedFeatureKey(null);
+        }}
+        user={auth.user}
+        featureAccess={siteConfig.featureAccess}
+        premiumPackages={siteConfig.premiumPackages}
+        paymentContactNote={siteConfig.paymentContactNote}
+        paymentContactUrl={siteConfig.paymentContactUrl}
+        lockedFeatureKey={lockedFeatureKey}
+        onOpenAccountModal={() => setAccountModalOpen(true)}
       />
 
       {/* Dynamic QR Redirect / Live Resolver Modal */}

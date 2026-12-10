@@ -1,3 +1,14 @@
+import {
+  cloneDefaultPremiumPackages,
+  DEFAULT_FEATURE_ACCESS,
+  DEFAULT_PAYMENT_CONTACT_NOTE,
+  sanitizeFeatureAccessMap,
+  sanitizePaymentContactUrl,
+  sanitizePremiumPackages,
+  type FeatureAccessMap,
+  type PremiumPackage,
+} from './planHelpers.ts';
+
 export type RobotsMetaPolicy =
   | 'index, follow'
   | 'noindex, follow'
@@ -22,6 +33,10 @@ export interface SiteSettingsRecord {
   robotsTxtContent: string;
   announcementEnabled: boolean;
   announcementText: string;
+  featureAccess: FeatureAccessMap;
+  premiumPackages: PremiumPackage[];
+  paymentContactNote: string;
+  paymentContactUrl: string;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -37,6 +52,10 @@ export interface PublicSiteConfig {
   gaMeasurementId: string;
   announcementEnabled: boolean;
   announcementText: string;
+  featureAccess: FeatureAccessMap;
+  premiumPackages: PremiumPackage[];
+  paymentContactNote: string;
+  paymentContactUrl: string;
 }
 
 export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
@@ -58,6 +77,10 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
   robotsTxtContent: '',
   announcementEnabled: false,
   announcementText: '',
+  featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+  premiumPackages: cloneDefaultPremiumPackages(),
+  paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
+  paymentContactUrl: '',
   updatedAt: new Date(0).toISOString(),
   updatedBy: null,
 };
@@ -207,6 +230,12 @@ export function validateAndNormalizeSiteSettings(
   const robotsTxtContent = normalizePlainTextBlock(str('robotsTxtContent'), 5000);
   const announcementText = normalizePlainTextBlock(str('announcementText'), 220);
 
+  const featureAccess = sanitizeFeatureAccessMap(input['featureAccess']);
+  const premiumPackages = sanitizePremiumPackages(input['premiumPackages'], featureAccess);
+  const paymentContactNote =
+    normalizePlainTextBlock(str('paymentContactNote'), 320) || DEFAULT_PAYMENT_CONTACT_NOTE;
+  const paymentContactUrl = sanitizePaymentContactUrl(str('paymentContactUrl'));
+
   return {
     siteTitle,
     siteDescription,
@@ -225,12 +254,20 @@ export function validateAndNormalizeSiteSettings(
     robotsTxtContent,
     announcementEnabled: Boolean(input['announcementEnabled']) && Boolean(announcementText),
     announcementText,
+    featureAccess,
+    premiumPackages,
+    paymentContactNote,
+    paymentContactUrl,
     updatedAt: new Date().toISOString(),
     updatedBy,
   };
 }
 
 export function toPublicSiteConfig(settings: SiteSettingsRecord): PublicSiteConfig {
+  const featureAccess = sanitizeFeatureAccessMap(settings.featureAccess);
+  const premiumPackages = sanitizePremiumPackages(settings.premiumPackages, featureAccess).filter(
+    (p) => p.active
+  );
   return {
     siteTitle: settings.siteTitle,
     siteDescription: settings.siteDescription,
@@ -242,6 +279,10 @@ export function toPublicSiteConfig(settings: SiteSettingsRecord): PublicSiteConf
     gaMeasurementId: settings.gaMeasurementId,
     announcementEnabled: settings.announcementEnabled,
     announcementText: settings.announcementText,
+    featureAccess,
+    premiumPackages,
+    paymentContactNote: settings.paymentContactNote || DEFAULT_PAYMENT_CONTACT_NOTE,
+    paymentContactUrl: settings.paymentContactUrl || '',
   };
 }
 

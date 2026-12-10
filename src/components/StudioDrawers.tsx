@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   ImagePlus,
+  Lock,
   Printer,
   Trash2,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
 import type {
   BarcodeConfig,
   BarcodeFontFamily,
+  FeatureKey,
   FrameMode,
   GradientType,
   QrErrorCorrection,
@@ -58,6 +60,8 @@ interface StudioDrawersProps {
   onExportA4Pdf: (copies: number, cols: 2 | 3 | 4) => Promise<void>;
   isExportingPdf: boolean;
   canExport: boolean;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -83,6 +87,8 @@ export function StudioDrawers({
   onExportA4Pdf,
   isExportingPdf,
   canExport,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: StudioDrawersProps) {
   const logoInputRef = useRef<HTMLInputElement | null>(null);
@@ -1053,14 +1059,26 @@ export function StudioDrawers({
           <button
             type="button"
             disabled={!canExport || isExportingPdf}
-            onClick={() => onExportA4Pdf(pdfCopies, pdfCols)}
+            onClick={() => {
+              if (!hasFeature('export_pdf_a4')) {
+                onRequirePremium('export_pdf_a4');
+                return;
+              }
+              void onExportA4Pdf(pdfCopies, pdfCols);
+            }}
             className="w-full btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
           >
-            <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {hasFeature('export_pdf_a4') ? (
+              <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
             <span>
               {isExportingPdf
                 ? 'Menyusun PDF A4...'
-                : `Unduh Lembar Stiker A4 PDF (${pdfCopies} stiker)`}
+                : hasFeature('export_pdf_a4')
+                  ? `Unduh Lembar Stiker A4 PDF (${pdfCopies} stiker)`
+                  : `Unduh Stiker A4 PDF (${pdfCopies} stiker) · Pro`}
             </span>
           </button>
         </div>
@@ -1075,6 +1093,22 @@ export function StudioDrawers({
     <div className="pt-4 border-t ui-divider space-y-4 animate-fade-in">
       {isQr ? (
         <>
+          {!hasFeature('studio_qr_style') && (
+            <div className="ui-well rounded-xl p-3 flex items-center justify-between gap-2.5 text-xs">
+              <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                <span>Gaya modul, mata QR, matriks &amp; masker khusus paket Premium.</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onRequirePremium('studio_qr_style')}
+                className="btn btn-xs h-7 min-h-0 px-2.5 text-[11px] rounded-lg ui-btn ui-btn-primary shrink-0"
+              >
+                Buka Pro
+              </button>
+            </div>
+          )}
+
           {/* QR Module Style */}
           <div>
             <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
@@ -1091,7 +1125,13 @@ export function StudioDrawers({
                 <button
                   key={style.id}
                   type="button"
-                  onClick={() => onUpdateConfig({ qrModuleStyle: style.id })}
+                  onClick={() => {
+                    if (!hasFeature('studio_qr_style')) {
+                      onRequirePremium('studio_qr_style');
+                      return;
+                    }
+                    onUpdateConfig({ qrModuleStyle: style.id });
+                  }}
                   className={`min-h-[36px] py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
                     config.qrModuleStyle === style.id
                       ? 'ui-seg-active'
@@ -1122,7 +1162,13 @@ export function StudioDrawers({
                 <button
                   key={eye.id}
                   type="button"
-                  onClick={() => onUpdateConfig({ qrEyeStyle: eye.id })}
+                  onClick={() => {
+                    if (!hasFeature('studio_qr_style')) {
+                      onRequirePremium('studio_qr_style');
+                      return;
+                    }
+                    onUpdateConfig({ qrEyeStyle: eye.id });
+                  }}
                   className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-[11px] font-semibold transition-all cursor-pointer ${
                     config.qrEyeStyle === eye.id
                       ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
@@ -1154,6 +1200,10 @@ export function StudioDrawers({
               menuTitle="Jumlah Matriks QR (Versi)"
               value={String(config.qrVersion)}
               onChange={(raw) => {
+                if (!hasFeature('studio_qr_style')) {
+                  onRequirePremium('studio_qr_style');
+                  return;
+                }
                 const next: QrVersionOption =
                   raw === 'auto' ? 'auto' : (parseInt(raw, 10) as QrVersionOption);
                 onUpdateConfig({ qrVersion: next });
@@ -1198,7 +1248,13 @@ export function StudioDrawers({
                 <button
                   key={ecc.id}
                   type="button"
-                  onClick={() => onUpdateConfig({ qrErrorCorrection: ecc.id })}
+                  onClick={() => {
+                    if (!hasFeature('studio_qr_style')) {
+                      onRequirePremium('studio_qr_style');
+                      return;
+                    }
+                    onUpdateConfig({ qrErrorCorrection: ecc.id });
+                  }}
                   className={`min-h-[36px] py-1.5 text-xs font-medium rounded-lg transition-all cursor-pointer tabular-nums ${
                     config.qrErrorCorrection === ecc.id
                       ? 'ui-seg-active'
@@ -1228,7 +1284,13 @@ export function StudioDrawers({
                 <button
                   key={String(mask)}
                   type="button"
-                  onClick={() => onUpdateConfig({ qrMaskPattern: mask })}
+                  onClick={() => {
+                    if (!hasFeature('studio_qr_style')) {
+                      onRequirePremium('studio_qr_style');
+                      return;
+                    }
+                    onUpdateConfig({ qrMaskPattern: mask });
+                  }}
                   className={`min-h-[34px] py-1 text-[11px] font-mono font-semibold rounded-lg transition-all cursor-pointer ${
                     config.qrMaskPattern === mask
                       ? 'ui-seg-active'

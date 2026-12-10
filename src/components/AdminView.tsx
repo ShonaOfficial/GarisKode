@@ -3,17 +3,40 @@ import {
   Check,
   Code2,
   Copy,
+  CopyPlus,
+  Crown,
   ExternalLink,
   Globe,
   KeyRound,
   Megaphone,
+  Plus,
   RefreshCw,
   Save,
+  Search,
   SearchCheck,
   ShieldCheck,
+  Trash2,
   Users,
   X,
 } from 'lucide-react';
+import {
+  ALL_FREE_FEATURE_ACCESS,
+  buildPerksFromIncludedFeatures,
+  cloneDefaultPremiumPackages,
+  DEFAULT_FEATURE_ACCESS,
+  DEFAULT_PAYMENT_CONTACT_NOTE,
+  FEATURE_CATALOG,
+  FEATURE_GROUPS,
+  formatDurationLabel,
+  formatPriceIdr,
+  getPackageBadgeLabels,
+  getPremiumFeatureKeys,
+  type DurationUnit,
+  type FeatureAccessMode,
+  type FeatureKey,
+  type PlanTier,
+  type PremiumPackage,
+} from '../../server/planHelpers';
 import type {
   AdminUserSummary,
   PublicSiteConfig,
@@ -23,6 +46,7 @@ import type {
   UserRole,
 } from '../types/barcode';
 import { parseApiJson } from '../utils/apiClient';
+import { formatRemainingPlanLabel } from '../utils/featureAccess';
 import { ThemedSelect } from './ThemedSelect';
 
 interface AdminViewProps {
@@ -32,7 +56,7 @@ interface AdminViewProps {
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
-type AdminSectionTab = 'adsense' | 'search' | 'seo' | 'users';
+type AdminSectionTab = 'plans' | 'users' | 'adsense' | 'search' | 'seo';
 
 const EMPTY_SETTINGS: SiteSettings = {
   siteTitle: 'GarisKode — Generator Barcode',
@@ -53,6 +77,10 @@ const EMPTY_SETTINGS: SiteSettings = {
   robotsTxtContent: '',
   announcementEnabled: false,
   announcementText: '',
+  featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+  premiumPackages: cloneDefaultPremiumPackages(),
+  paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
+  paymentContactUrl: '',
   updatedAt: '',
   updatedBy: null,
 };
@@ -96,7 +124,7 @@ export function AdminView({
   onPublicConfigUpdated,
   onNotify,
 }: AdminViewProps) {
-  const [activeTab, setActiveTab] = useState<AdminSectionTab>('adsense');
+  const [activeTab, setActiveTab] = useState<AdminSectionTab>('plans');
   const [settings, setSettings] = useState<SiteSettings>(EMPTY_SETTINGS);
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [loadingSettings, setLoadingSettings] = useState(true);
@@ -104,6 +132,14 @@ export function AdminView({
   const [saving, setSaving] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
   const [generatingResetForId, setGeneratingResetForId] = useState<string | null>(null);
+  const [featureFilter, setFeatureFilter] = useState('');
+  const [editingPlanUser, setEditingPlanUser] = useState<AdminUserSummary | null>(null);
+  const [planTierDraft, setPlanTierDraft] = useState<PlanTier>('premium');
+  const [planDurationValueDraft, setPlanDurationValueDraft] = useState<number>(1);
+  const [planDurationUnitDraft, setPlanDurationUnitDraft] = useState<DurationUnit>('months');
+  const [planLifetimeDraft, setPlanLifetimeDraft] = useState<boolean>(false);
+  const [planExtendDraft, setPlanExtendDraft] = useState<boolean>(true);
+  const [savingUserPlan, setSavingUserPlan] = useState(false);
   const [generatedReset, setGeneratedReset] = useState<{
     email: string;
     code: string;
@@ -123,7 +159,26 @@ export function AdminView({
       if (!res.ok || !data.settings) {
         throw new Error(data.error || 'Gagal memuat pengaturan admin.');
       }
-      setSettings(data.settings);
+      const mergedAccess = {
+        ...DEFAULT_FEATURE_ACCESS,
+        ...(data.settings.featureAccess || {}),
+      };
+      const defaultKeys = getPremiumFeatureKeys(mergedAccess);
+      setSettings({
+        ...EMPTY_SETTINGS,
+        ...data.settings,
+        featureAccess: mergedAccess,
+        premiumPackages: Array.isArray(data.settings.premiumPackages)
+          ? data.settings.premiumPackages.map((pkg) => ({
+              ...pkg,
+              autoSavingsBadge:
+                typeof pkg.autoSavingsBadge === 'boolean' ? pkg.autoSavingsBadge : true,
+              includedFeatures: Array.isArray(pkg.includedFeatures)
+                ? pkg.includedFeatures
+                : [...defaultKeys],
+            }))
+          : cloneDefaultPremiumPackages(),
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memuat pengaturan.');
     } finally {
@@ -240,6 +295,185 @@ export function AdminView({
       setGeneratingResetForId(null);
     }
   };
+
+  const openUserPlanEditor = (target: AdminUserSummary) => {
+    setEditingPlanUser(target);
+    if (target.isPremiumActive) {
+      setPlanTierDraft('premium');
+      setPlanLifetimeDraft(target.isPremiumLifetime);
+      setPlanExtendDraft(!target.isPremiumLifetime);
+    } else {
+      setPlanTierDraft(target.planTier === 'premium' ? 'premium' : 'free');
+      setPlanLifetimeDraft(false);
+      setPlanExtendDraft(false);
+    }
+    setPlanDurationValueDraft(1);
+    setPlanDurationUnitDraft('months');
+  };
+
+  const handleSaveUserPlan = async () => {
+    if (!editingPlanUser) return;
+    setSavingUserPlan(true);
+    try {
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(editingPlanUser.id)}/subscription`,
+        {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            planTier: planTierDraft,
+            durationValue: planDurationValueDraft,
+            durationUnit: planDurationUnitDraft,
+            lifetime: planLifetimeDraft,
+            extendExisting: planExtendDraft,
+          }),
+        }
+      );
+      const data = await parseApiJson<{ user?: AdminUserSummary; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memperbarui paket pengguna.');
+      }
+      await loadUsers();
+      setEditingPlanUser(null);
+      onNotify(
+        planTierDraft === 'free'
+          ? `Paket ${editingPlanUser.email} diubah ke Free.`
+          : planLifetimeDraft
+            ? `Paket ${editingPlanUser.email} diaktifkan ke Premium Selamanya.`
+            : `Paket ${editingPlanUser.email} diatur ke Premium (${formatDurationLabel(
+                planDurationValueDraft,
+                planDurationUnitDraft
+              )}).`,
+        'success'
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memperbarui paket pengguna.', 'error');
+    } finally {
+      setSavingUserPlan(false);
+    }
+  };
+
+  const setFeatureMode = (key: FeatureKey, mode: FeatureAccessMode) => {
+    setSettings((prev) => ({
+      ...prev,
+      featureAccess: {
+        ...prev.featureAccess,
+        [key]: mode,
+      },
+    }));
+  };
+
+  const handleAddPackage = () => {
+    if (settings.premiumPackages.length >= 12) {
+      onNotify('Maksimal 12 paket Premium dapat dibuat.', 'error');
+      return;
+    }
+    const nextNum = settings.premiumPackages.length + 1;
+    const activePremiumKeys = getPremiumFeatureKeys(settings.featureAccess);
+    const newPkg: PremiumPackage = {
+      id: `pkg_${Date.now()}_${nextNum}`,
+      name: `Paket Premium ${nextNum}`,
+      tagline: 'Akses penuh fitur Studio & ekspor profesional',
+      priceIdr: 49000,
+      durationValue: 1,
+      durationUnit: 'months',
+      badge: '',
+      autoSavingsBadge: true,
+      highlighted: false,
+      active: true,
+      includedFeatures: [...activePremiumKeys],
+      perks: buildPerksFromIncludedFeatures(activePremiumKeys, settings.featureAccess),
+    };
+    setSettings((prev) => ({
+      ...prev,
+      premiumPackages: [...prev.premiumPackages, newPkg],
+    }));
+  };
+
+  const updatePackage = (id: string, patch: Partial<PremiumPackage>) => {
+    setSettings((prev) => ({
+      ...prev,
+      premiumPackages: prev.premiumPackages.map((pkg) =>
+        pkg.id === id ? { ...pkg, ...patch } : pkg
+      ),
+    }));
+  };
+
+  const setPackageIncludedFeatures = (id: string, nextKeys: FeatureKey[]) => {
+    setSettings((prev) => ({
+      ...prev,
+      premiumPackages: prev.premiumPackages.map((pkg) => {
+        if (pkg.id !== id) return pkg;
+        return {
+          ...pkg,
+          includedFeatures: nextKeys,
+          perks: buildPerksFromIncludedFeatures(nextKeys, prev.featureAccess),
+        };
+      }),
+    }));
+  };
+
+  const togglePackageFeature = (id: string, key: FeatureKey) => {
+    setSettings((prev) => ({
+      ...prev,
+      premiumPackages: prev.premiumPackages.map((pkg) => {
+        if (pkg.id !== id) return pkg;
+        const current = Array.isArray(pkg.includedFeatures) ? pkg.includedFeatures : [];
+        const exists = current.includes(key);
+        const nextKeys = exists ? current.filter((k) => k !== key) : [...current, key];
+        return {
+          ...pkg,
+          includedFeatures: nextKeys,
+          perks: buildPerksFromIncludedFeatures(nextKeys, prev.featureAccess),
+        };
+      }),
+    }));
+  };
+
+  const duplicatePackage = (pkg: PremiumPackage) => {
+    if (settings.premiumPackages.length >= 12) {
+      onNotify('Maksimal 12 paket Premium.', 'error');
+      return;
+    }
+    const copy: PremiumPackage = {
+      ...pkg,
+      id: `pkg_${Date.now()}_copy`,
+      name: `${pkg.name} (Salinan)`,
+      highlighted: false,
+      includedFeatures: [...(pkg.includedFeatures || [])],
+      perks: [...pkg.perks],
+    };
+    setSettings((prev) => ({
+      ...prev,
+      premiumPackages: [...prev.premiumPackages, copy],
+    }));
+  };
+
+  const removePackage = (id: string) => {
+    setSettings((prev) => ({
+      ...prev,
+      premiumPackages: prev.premiumPackages.filter((p) => p.id !== id),
+    }));
+  };
+
+  const premiumCatalogFeatures = useMemo(
+    () => FEATURE_CATALOG.filter((def) => settings.featureAccess[def.key] === 'premium'),
+    [settings.featureAccess]
+  );
+
+  const featureCounts = useMemo(() => {
+    let free = 0;
+    let premium = 0;
+    for (const def of FEATURE_CATALOG) {
+      if (settings.featureAccess[def.key] === 'premium') {
+        premium += 1;
+      } else {
+        free += 1;
+      }
+    }
+    return { free, premium };
+  }, [settings.featureAccess]);
 
   const headPreview = useMemo(() => {
     const lines: string[] = [
@@ -379,10 +613,11 @@ export function AdminView({
       <div className="ui-well p-1.5 rounded-2xl flex flex-wrap gap-1 mb-6">
         {(
           [
+            { id: 'plans', label: 'Paket & Akses Fitur', Icon: Crown },
+            { id: 'users', label: 'Pengguna & Masa Aktif', Icon: Users },
             { id: 'adsense', label: 'AdSense & ads.txt', Icon: Megaphone },
             { id: 'search', label: 'Search Console & Analytics', Icon: SearchCheck },
             { id: 'seo', label: 'SEO, Domain & Pengumuman', Icon: Globe },
-            { id: 'users', label: 'Pratinjau Tag & Pengguna', Icon: Users },
           ] as const
         ).map(({ id, label, Icon }) => {
           const active = activeTab === id;
@@ -391,7 +626,7 @@ export function AdminView({
               key={id}
               type="button"
               onClick={() => setActiveTab(id)}
-              className={`flex-1 min-w-[160px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              className={`flex-1 min-w-[155px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                 active
                   ? 'ui-mode-active'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--accent-soft)]/50'
@@ -411,6 +646,546 @@ export function AdminView({
         </div>
       ) : (
         <div className="ui-panel rounded-3xl p-5 sm:p-7 space-y-7">
+          {activeTab === 'plans' && (
+            <div className="space-y-8">
+              {/* Feature Access Matrix */}
+              <div className="space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                      Pengaturan Fitur Free vs Premium
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5 tabular-nums">
+                      Atur setiap fitur agar bebas dipakai semua orang (Free) atau khusus pelanggan aktif (Premium) · Saat ini: {featureCounts.free} Free · {featureCounts.premium} Premium.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          featureAccess: { ...ALL_FREE_FEATURE_ACCESS },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                    >
+                      Semua Free
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                    >
+                      Preset Standar Pro
+                    </button>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleSave()}
+                      className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+                    >
+                      <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{saving ? 'Menyimpan...' : 'Simpan Pengaturan'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search Filter */}
+                <div className="relative max-w-md">
+                  <Search
+                    className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    value={featureFilter}
+                    onChange={(e) => setFeatureFilter(e.target.value)}
+                    placeholder="Cari fitur (mis. SVG, Logo, Batch, PDF, Kloning)..."
+                    className="w-full pl-10 pr-3.5 py-2 text-xs sm:text-sm rounded-xl ui-input"
+                  />
+                </div>
+
+                {/* Grouped Feature List */}
+                <div className="space-y-6 pt-1">
+                  {FEATURE_GROUPS.map((group) => {
+                    const q = featureFilter.trim().toLowerCase();
+                    const groupItems = FEATURE_CATALOG.filter(
+                      (item) =>
+                        item.group === group.id &&
+                        (!q ||
+                          item.label.toLowerCase().includes(q) ||
+                          item.description.toLowerCase().includes(q))
+                    );
+                    if (groupItems.length === 0) return null;
+
+                    return (
+                      <div key={group.id} className="space-y-2.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                            {group.label}
+                          </h3>
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            {group.description}
+                          </span>
+                        </div>
+
+                        <div className="border ui-divider rounded-2xl divide-y ui-divider overflow-hidden">
+                          {groupItems.map((def) => {
+                            const mode = settings.featureAccess[def.key] ?? def.defaultAccess;
+                            const isPremiumFeature = mode === 'premium';
+                            return (
+                              <div
+                                key={def.key}
+                                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--accent-soft)]/20 transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                                    {def.label}
+                                  </div>
+                                  <p className="text-[11px] sm:text-xs text-[var(--text-muted)] mt-0.5">
+                                    {def.description}
+                                  </p>
+                                </div>
+
+                                <div
+                                  role="group"
+                                  aria-label={`Status akses ${def.label}`}
+                                  className="ui-well inline-flex p-1 rounded-xl shrink-0 self-start sm:self-center"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setFeatureMode(def.key, 'free')}
+                                    className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                                      !isPremiumFeature
+                                        ? 'ui-seg-active'
+                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    Free
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setFeatureMode(def.key, 'premium')}
+                                    className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 ${
+                                      isPremiumFeature
+                                        ? 'ui-mode-active'
+                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                    }`}
+                                  >
+                                    <Crown className="w-3 h-3" aria-hidden="true" />
+                                    <span>Premium</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Premium Packages Manager */}
+              <div className="pt-7 border-t ui-divider space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                      Daftar Paket Premium ({settings.premiumPackages.length})
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5">
+                      Buat paket langganan sesuai kebutuhan Anda (hitungan hari, bulan, atau tahun), atur harga, dan tampilkan ke pengguna.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddPackage}
+                    className="btn btn-sm h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Tambah Paket</span>
+                  </button>
+                </div>
+
+                {settings.premiumPackages.length === 0 ? (
+                  <div className="p-6 rounded-2xl ui-well text-center text-xs text-[var(--text-muted)] space-y-2">
+                    <p>Belum ada paket Premium dikonfigurasi.</p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          premiumPackages: cloneDefaultPremiumPackages(),
+                        }))
+                      }
+                      className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-lg ui-btn ui-btn-secondary"
+                    >
+                      Muat Paket Bawaan
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    {settings.premiumPackages.map((pkg) => {
+                      const { customBadge, savingsPercent, savingsLabel } = getPackageBadgeLabels(
+                        pkg,
+                        settings.premiumPackages
+                      );
+                      const includedSet = new Set<FeatureKey>(
+                        Array.isArray(pkg.includedFeatures) ? pkg.includedFeatures : []
+                      );
+                      const activePremiumKeys = premiumCatalogFeatures.map((f) => f.key);
+                      const selectedPremiumCount = activePremiumKeys.filter((k) =>
+                        includedSet.has(k)
+                      ).length;
+
+                      return (
+                        <div key={pkg.id} className="ui-well rounded-2xl p-4 sm:p-5 space-y-3.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
+                                  {pkg.name || 'Paket Tanpa Nama'}
+                                </span>
+                                {customBadge && (
+                                  <span className="text-[11px] font-semibold text-[var(--accent-readable)]">
+                                    · {customBadge}
+                                  </span>
+                                )}
+                                {savingsLabel && (
+                                  <span className="text-[11px] font-bold text-emerald-400 tabular-nums">
+                                    · {savingsLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                                {formatPriceIdr(pkg.priceIdr)} ·{' '}
+                                {formatDurationLabel(pkg.durationValue, pkg.durationUnit)}
+                                {!pkg.active ? ' · Disembunyikan' : ''}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => duplicatePackage(pkg)}
+                                title="Duplikat paket"
+                                aria-label={`Duplikat ${pkg.name}`}
+                                className="w-8 h-8 rounded-lg ui-btn ui-btn-ghost flex items-center justify-center"
+                              >
+                                <CopyPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removePackage(pkg.id)}
+                                title="Hapus paket"
+                                aria-label={`Hapus ${pkg.name}`}
+                                className="w-8 h-8 rounded-lg ui-btn ui-btn-ghost text-red-400 flex items-center justify-center"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                                Nama Paket
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={60}
+                                value={pkg.name}
+                                onChange={(e) => updatePackage(pkg.id, { name: e.target.value })}
+                                placeholder="Contoh: Paket Bulanan Pro"
+                                className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl ui-input"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                                Label Sorotan Kustom (Opsional)
+                              </label>
+                              <input
+                                type="text"
+                                maxLength={32}
+                                value={pkg.badge}
+                                onChange={(e) => updatePackage(pkg.id, { badge: e.target.value })}
+                                placeholder="Contoh: Paling Populer"
+                                className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl ui-input"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Automatic Savings % Toggle & Live Preview */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border ui-divider bg-[var(--input-bg)]/50">
+                            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pkg.autoSavingsBadge}
+                                onChange={(e) =>
+                                  updatePackage(pkg.id, { autoSavingsBadge: e.target.checked })
+                                }
+                                className="checkbox checkbox-xs checkbox-primary"
+                              />
+                              <span>Hitung Label Hemat (%) Otomatis</span>
+                            </label>
+                            <span className="text-[11px] tabular-nums">
+                              {!pkg.autoSavingsBadge ? (
+                                <span className="text-[var(--text-muted)]">Nonaktif</span>
+                              ) : !pkg.active || pkg.priceIdr <= 0 ? (
+                                <span className="text-[var(--text-muted)]">
+                                  Butuh paket aktif &amp; harga &gt; 0
+                                </span>
+                              ) : savingsPercent > 0 ? (
+                                <span className="font-bold text-emerald-400">
+                                  Otomatis: {savingsLabel}
+                                </span>
+                              ) : (
+                                <span className="text-[var(--text-muted)]">
+                                  Paket acuan (durasi terpendek / harga dasar)
+                                </span>
+                              )}
+                            </span>
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                              Deskripsi Singkat
+                            </label>
+                            <input
+                              type="text"
+                              maxLength={140}
+                              value={pkg.tagline}
+                              onChange={(e) => updatePackage(pkg.id, { tagline: e.target.value })}
+                              placeholder="Cocok untuk UMKM, kasir, dan toko online"
+                              className="w-full px-3 py-2 text-xs rounded-xl ui-input"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                                Harga (Rp)
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                step={1000}
+                                value={pkg.priceIdr}
+                                onChange={(e) =>
+                                  updatePackage(pkg.id, {
+                                    priceIdr: Math.max(0, Number(e.target.value) || 0),
+                                  })
+                                }
+                                className="w-full px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-xl ui-input"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                                Durasi
+                              </label>
+                              <input
+                                type="number"
+                                min={1}
+                                max={3650}
+                                value={pkg.durationValue}
+                                onChange={(e) =>
+                                  updatePackage(pkg.id, {
+                                    durationValue: Math.max(1, parseInt(e.target.value, 10) || 1),
+                                  })
+                                }
+                                className="w-full px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-xl ui-input"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1">
+                                Satuan
+                              </label>
+                              <ThemedSelect
+                                ariaLabel={`Satuan durasi ${pkg.name}`}
+                                value={pkg.durationUnit}
+                                onChange={(val) =>
+                                  updatePackage(pkg.id, { durationUnit: val as DurationUnit })
+                                }
+                                options={[
+                                  { value: 'days', label: 'Hari' },
+                                  { value: 'months', label: 'Bulan' },
+                                  { value: 'years', label: 'Tahun' },
+                                ]}
+                                triggerClassName="min-h-[38px] px-2.5 py-1.5 rounded-xl"
+                                valueClassName="text-xs font-semibold"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Click-to-Select Premium Features for Package Perks */}
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums">
+                                Keunggulan Paket — Pilih Fitur Premium ({selectedPremiumCount}/
+                                {premiumCatalogFeatures.length})
+                              </span>
+                              {premiumCatalogFeatures.length > 0 && (
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPackageIncludedFeatures(pkg.id, [...activePremiumKeys])
+                                    }
+                                    className="text-[11px] font-semibold text-[var(--accent-readable)] hover:underline cursor-pointer"
+                                  >
+                                    Pilih Semua
+                                  </button>
+                                  <span className="text-[var(--text-muted)] text-[11px]" aria-hidden="true">
+                                    ·
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPackageIncludedFeatures(pkg.id, [])}
+                                    className="text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                                  >
+                                    Kosongkan
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {premiumCatalogFeatures.length === 0 ? (
+                              <div className="p-3 rounded-xl border ui-divider text-[11px] text-[var(--text-muted)]">
+                                Belum ada fitur yang berstatus Premium pada daftar pengaturan di atas. Ubah minimal 1 fitur ke <strong>Premium</strong> untuk memilih keunggulan paket ini.
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                {premiumCatalogFeatures.map((def) => {
+                                  const selected = includedSet.has(def.key);
+                                  return (
+                                    <button
+                                      key={`${pkg.id}-${def.key}`}
+                                      type="button"
+                                      onClick={() => togglePackageFeature(pkg.id, def.key)}
+                                      aria-pressed={selected}
+                                      className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-left text-[11px] font-medium transition-all cursor-pointer ${
+                                        selected
+                                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                          : 'border-[var(--divider)] bg-[var(--input-bg)]/50 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:border-[var(--accent)]/40'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-4 h-4 rounded-md inline-flex items-center justify-center shrink-0 border transition-colors ${
+                                          selected
+                                            ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
+                                            : 'border-[var(--divider)] bg-transparent'
+                                        }`}
+                                      >
+                                        {selected && <Check className="w-3 h-3" aria-hidden="true" />}
+                                      </span>
+                                      <span className="truncate">{def.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-5 pt-2 border-t ui-divider">
+                            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pkg.active}
+                                onChange={(e) => updatePackage(pkg.id, { active: e.target.checked })}
+                                className="checkbox checkbox-xs checkbox-primary"
+                              />
+                              <span>Tampilkan Paket Ini</span>
+                            </label>
+                            <label className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-primary)] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={pkg.highlighted}
+                                onChange={(e) =>
+                                  updatePackage(pkg.id, { highlighted: e.target.checked })
+                                }
+                                className="checkbox checkbox-xs checkbox-primary"
+                              />
+                              <span>Tandai Paket Unggulan</span>
+                            </label>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Payment & Activation Contact */}
+              <div className="pt-7 border-t ui-divider space-y-4">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                    Instruksi Aktivasi &amp; Kontak Pembayaran
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5">
+                    Ditampilkan pada jendela daftar paket Premium agar pengguna tahu cara melakukan pembayaran atau menghubungi Admin.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div>
+                    <label
+                      htmlFor="payment-note-input"
+                      className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+                    >
+                      Catatan / Instruksi Pembayaran
+                    </label>
+                    <textarea
+                      id="payment-note-input"
+                      rows={3}
+                      maxLength={360}
+                      value={settings.paymentContactNote}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          paymentContactNote: e.target.value,
+                        }))
+                      }
+                      placeholder={DEFAULT_PAYMENT_CONTACT_NOTE}
+                      className="w-full px-3.5 py-2.5 text-xs sm:text-sm rounded-xl ui-input resize-y"
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="payment-url-input"
+                      className="block text-xs font-semibold text-[var(--text-secondary)]"
+                    >
+                      Link Kontak / Order WhatsApp / Checkout (Opsional)
+                    </label>
+                    <input
+                      id="payment-url-input"
+                      type="url"
+                      value={settings.paymentContactUrl}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          paymentContactUrl: e.target.value,
+                        }))
+                      }
+                      placeholder="https://wa.me/6281234567890 atau mailto:admin@gariskode.my.id"
+                      className="w-full px-3.5 py-2.5 text-xs sm:text-sm font-mono rounded-xl ui-input"
+                    />
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Harus diawali <code className="font-mono">https://</code>,{' '}
+                      <code className="font-mono">http://</code>, atau{' '}
+                      <code className="font-mono">mailto:</code>. Jika diisi, tombol langsung terpasang di modal Paket Premium.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'adsense' && (
             <div className="space-y-6">
               <div>
@@ -1010,29 +1785,28 @@ export function AdminView({
                     <table className="w-full text-left border-collapse text-xs sm:text-sm">
                       <thead>
                         <tr className="border-b ui-divider text-[11px] font-semibold text-[var(--text-muted)]">
-                          <th className="py-3 px-4">Nama</th>
-                          <th className="py-3 px-4">Email</th>
-                          <th className="py-3 px-4">Metode</th>
+                          <th className="py-3 px-4">Pengguna</th>
                           <th className="py-3 px-4">Peran</th>
+                          <th className="py-3 px-4">Paket &amp; Masa Aktif</th>
                           <th className="py-3 px-4 text-right">Aksi</th>
                         </tr>
                       </thead>
                       <tbody>
                         {users.map((u) => {
                           const isAdmin = u.role === 'admin';
+                          const planLabel = formatRemainingPlanLabel(u);
                           return (
                             <tr
                               key={u.id}
                               className="border-b last:border-b-0 ui-divider hover:bg-[var(--accent-soft)]/25 transition-colors"
                             >
-                              <td className="py-3 px-4 font-semibold text-[var(--text-primary)] whitespace-nowrap">
-                                {u.name}
-                              </td>
-                              <td className="py-3 px-4 font-mono text-xs text-[var(--text-secondary)] whitespace-nowrap">
-                                {u.email}
-                              </td>
-                              <td className="py-3 px-4 text-xs text-[var(--text-muted)] whitespace-nowrap">
-                                {u.provider === 'google' ? 'Google' : 'Email'}
+                              <td className="py-3 px-4 whitespace-nowrap">
+                                <div className="font-semibold text-[var(--text-primary)]">
+                                  {u.name}
+                                </div>
+                                <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                                  {u.email} · {u.provider === 'google' ? 'Google' : 'Email'}
+                                </div>
                               </td>
                               <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
                                 <span
@@ -1046,8 +1820,31 @@ export function AdminView({
                                   {u.isEnvPinnedAdmin ? ' · Secrets' : ''}
                                 </span>
                               </td>
+                              <td className="py-3 px-4 text-xs whitespace-nowrap tabular-nums">
+                                <span
+                                  className={
+                                    isAdmin || u.isPremiumActive
+                                      ? 'font-semibold text-[var(--accent-readable)]'
+                                      : u.isPremiumExpired
+                                        ? 'font-semibold text-amber-400'
+                                        : 'text-[var(--text-muted)]'
+                                  }
+                                >
+                                  {isAdmin ? 'Admin · Akses Penuh' : planLabel}
+                                </span>
+                              </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center justify-end gap-2">
+                                  {!isAdmin && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openUserPlanEditor(u)}
+                                      className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-primary"
+                                    >
+                                      <Crown className="w-3 h-3" aria-hidden="true" />
+                                      <span>Atur Paket</span>
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     disabled={generatingResetForId === u.id}
@@ -1085,6 +1882,247 @@ export function AdminView({
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* User Subscription Plan & Duration Modal */}
+      {editingPlanUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Atur paket ${editingPlanUser.email}`}
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !savingUserPlan) {
+              setEditingPlanUser(null);
+            }
+          }}
+        >
+          <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto ui-dropdown rounded-3xl shadow-2xl">
+            <div className="px-5 py-4 border-b ui-divider flex items-center justify-between gap-3 sticky top-0 ui-dropdown z-10">
+              <div className="min-w-0">
+                <h3 className="font-display text-base font-bold text-[var(--text-primary)] truncate">
+                  Atur Paket &amp; Masa Aktif Pengguna
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">
+                  {editingPlanUser.name} · {editingPlanUser.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingUserPlan}
+                onClick={() => setEditingPlanUser(null)}
+                aria-label="Tutup dialog atur paket"
+                className="w-8 h-8 rounded-xl ui-btn ui-btn-ghost flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5">
+              <div className="ui-well rounded-2xl p-3.5 flex items-center justify-between gap-3 text-xs">
+                <span className="text-[var(--text-muted)]">Status saat ini:</span>
+                <span className="font-semibold text-[var(--text-primary)] tabular-nums">
+                  {formatRemainingPlanLabel(editingPlanUser)}
+                </span>
+              </div>
+
+              {/* Tier Selection: Free vs Premium */}
+              <div>
+                <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-2">
+                  Pilih Jenis Paket
+                </span>
+                <div className="ui-well grid grid-cols-2 gap-1.5 p-1 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => setPlanTierDraft('free')}
+                    className={`min-h-[40px] px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer ${
+                      planTierDraft === 'free'
+                        ? 'ui-seg-active'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Free (Standar)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPlanTierDraft('premium')}
+                    className={`min-h-[40px] px-3 py-2 text-xs sm:text-sm font-semibold rounded-xl transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                      planTierDraft === 'premium'
+                        ? 'ui-mode-active'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Crown className="w-4 h-4" aria-hidden="true" />
+                    <span>Premium</span>
+                  </button>
+                </div>
+              </div>
+
+              {planTierDraft === 'premium' && (
+                <div className="space-y-4 animate-fade-in">
+                  {/* Quick Apply Configured Package */}
+                  {settings.premiumPackages.length > 0 && (
+                    <div>
+                      <span className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                        Ambil Durasi dari Daftar Paket
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {settings.premiumPackages.map((pkg) => (
+                          <button
+                            key={pkg.id}
+                            type="button"
+                            onClick={() => {
+                              setPlanLifetimeDraft(false);
+                              setPlanDurationValueDraft(pkg.durationValue);
+                              setPlanDurationUnitDraft(pkg.durationUnit);
+                            }}
+                            className="px-3 py-1.5 rounded-xl border ui-divider bg-[var(--input-bg)] hover:border-[var(--accent)] text-xs font-medium text-[var(--text-primary)] cursor-pointer tabular-nums"
+                          >
+                            {pkg.name} ({formatDurationLabel(pkg.durationValue, pkg.durationUnit)})
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Custom Duration Inputs: Days / Months / Years */}
+                  <div className="space-y-3 pt-1">
+                    <label className="flex items-center gap-2.5 text-xs font-semibold text-[var(--text-primary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={planLifetimeDraft}
+                        onChange={(e) => setPlanLifetimeDraft(e.target.checked)}
+                        className="checkbox checkbox-sm checkbox-primary"
+                      />
+                      <span>Aktifkan Premium Selamanya (Tanpa Batas Waktu)</span>
+                    </label>
+
+                    {!planLifetimeDraft && (
+                      <>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor="user-plan-duration-val"
+                              className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5"
+                            >
+                              Jumlah Durasi
+                            </label>
+                            <input
+                              id="user-plan-duration-val"
+                              type="number"
+                              min={1}
+                              max={3650}
+                              value={planDurationValueDraft}
+                              onChange={(e) =>
+                                setPlanDurationValueDraft(
+                                  Math.max(1, parseInt(e.target.value, 10) || 1)
+                                )
+                              }
+                              className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums rounded-xl ui-input"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                              Satuan Waktu
+                            </label>
+                            <ThemedSelect
+                              ariaLabel="Pilih satuan durasi premium"
+                              value={planDurationUnitDraft}
+                              onChange={(val) => setPlanDurationUnitDraft(val as DurationUnit)}
+                              options={[
+                                { value: 'days', label: 'Hari' },
+                                { value: 'months', label: 'Bulan' },
+                                { value: 'years', label: 'Tahun' },
+                              ]}
+                              triggerClassName="min-h-[42px] px-3 py-2 rounded-xl"
+                              valueClassName="text-sm font-semibold"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Quick Duration Chips */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {(
+                            [
+                              { value: 7, unit: 'days', label: '7 Hari' },
+                              { value: 14, unit: 'days', label: '14 Hari' },
+                              { value: 30, unit: 'days', label: '30 Hari' },
+                              { value: 1, unit: 'months', label: '1 Bulan' },
+                              { value: 3, unit: 'months', label: '3 Bulan' },
+                              { value: 6, unit: 'months', label: '6 Bulan' },
+                              { value: 1, unit: 'years', label: '1 Tahun' },
+                              { value: 2, unit: 'years', label: '2 Tahun' },
+                            ] as { value: number; unit: DurationUnit; label: string }[]
+                          ).map((preset) => {
+                            const selected =
+                              planDurationValueDraft === preset.value &&
+                              planDurationUnitDraft === preset.unit;
+                            return (
+                              <button
+                                key={preset.label}
+                                type="button"
+                                onClick={() => {
+                                  setPlanDurationValueDraft(preset.value);
+                                  setPlanDurationUnitDraft(preset.unit);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer tabular-nums transition-colors ${
+                                  selected
+                                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                                    : 'border-[var(--divider)] bg-[var(--input-bg)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {editingPlanUser.isPremiumActive && !editingPlanUser.isPremiumLifetime && (
+                          <label className="flex items-start gap-2.5 p-3 rounded-xl ui-well cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={planExtendDraft}
+                              onChange={(e) => setPlanExtendDraft(e.target.checked)}
+                              className="mt-0.5 checkbox checkbox-sm checkbox-primary"
+                            />
+                            <div className="text-xs">
+                              <div className="font-semibold text-[var(--text-primary)]">
+                                Tambahkan ke sisa masa aktif saat ini
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                                Jika dicentang, durasi baru dijumlahkan ke tanggal kedaluwarsa yang masih berjalan.
+                              </div>
+                            </div>
+                          </label>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 border-t ui-divider flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={savingUserPlan}
+                  onClick={() => setEditingPlanUser(null)}
+                  className="btn h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={savingUserPlan}
+                  onClick={() => void handleSaveUserPlan()}
+                  className="btn h-10 min-h-0 px-5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+                >
+                  <Save className="w-4 h-4" aria-hidden="true" />
+                  <span>{savingUserPlan ? 'Menyimpan...' : 'Terapkan Paket'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </section>

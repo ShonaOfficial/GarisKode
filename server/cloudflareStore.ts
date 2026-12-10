@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
+  resolveEffectiveUserPlan,
+  type PlanTier,
+} from './planHelpers.ts';
+import {
   DEFAULT_SITE_SETTINGS,
   type SiteSettingsRecord,
 } from './siteSettingsHelpers.ts';
@@ -18,6 +22,8 @@ export interface StoredUserRecord {
   googleSub: string | null;
   passwordHash: string | null;
   role: UserRole;
+  planTier: PlanTier;
+  premiumExpiresAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -29,6 +35,12 @@ export interface PublicUserProfile {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  planTier: PlanTier;
+  effectivePlan: PlanTier;
+  premiumExpiresAt: string | null;
+  isPremiumActive: boolean;
+  isPremiumLifetime: boolean;
+  isPremiumExpired: boolean;
   hasPassword: boolean;
   createdAt: string;
 }
@@ -153,13 +165,25 @@ export function resolveEffectiveRole(user: Pick<StoredUserRecord, 'email' | 'rol
 }
 
 export function toPublicUser(user: StoredUserRecord): PublicUserProfile {
+  const effectiveRole = resolveEffectiveRole(user);
+  const plan = resolveEffectiveUserPlan({
+    role: effectiveRole,
+    planTier: user.planTier,
+    premiumExpiresAt: user.premiumExpiresAt,
+  });
   return {
     id: user.id,
     email: user.email,
     name: user.name,
     avatarUrl: user.avatarUrl,
     provider: user.provider,
-    role: resolveEffectiveRole(user),
+    role: effectiveRole,
+    planTier: plan.planTier,
+    effectivePlan: plan.effectivePlan,
+    premiumExpiresAt: plan.premiumExpiresAt,
+    isPremiumActive: plan.isPremiumActive,
+    isPremiumLifetime: plan.isPremiumLifetime,
+    isPremiumExpired: plan.isPremiumExpired,
     hasPassword: Boolean(user.passwordHash),
     createdAt: user.createdAt,
   };
@@ -304,17 +328,25 @@ async function ensureD1Schema(): Promise<void> {
           google_sub TEXT UNIQUE,
           password_hash TEXT,
           role TEXT NOT NULL DEFAULT 'user',
+          plan_tier TEXT NOT NULL DEFAULT 'free',
+          premium_expires_at TEXT,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         )
       `);
-      // Safe migration for existing D1 tables created before role column existed
-      try {
-        await executeD1Query(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        if (!msg.includes('duplicate column')) {
-          throw err;
+      // Safe migrations for existing D1 tables created before role/plan columns existed
+      for (const alterSql of [
+        `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`,
+        `ALTER TABLE users ADD COLUMN plan_tier TEXT NOT NULL DEFAULT 'free'`,
+        `ALTER TABLE users ADD COLUMN premium_expires_at TEXT`,
+      ]) {
+        try {
+          await executeD1Query(alterSql);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (!msg.includes('duplicate column')) {
+            throw err;
+          }
         }
       }
       await executeD1Query(`
@@ -434,6 +466,8 @@ interface D1UserRow {
   google_sub: string | null;
   password_hash: string | null;
   role?: string | null;
+  plan_tier?: string | null;
+  premium_expires_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -448,6 +482,8 @@ function mapD1User(row: D1UserRow): StoredUserRecord {
     googleSub: row.google_sub ?? null,
     passwordHash: row.password_hash ?? null,
     role: row.role === 'admin' ? 'admin' : 'user',
+    planTier: row.plan_tier === 'premium' ? 'premium' : 'free',
+    premiumExpiresAt: row.premium_expires_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -458,7 +494,7 @@ export async function findUserByEmail(email: string): Promise<StoredUserRecord |
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
       [cleanEmail]
     );
     return rows[0] ? mapD1User(rows[0]) : null;
@@ -471,7 +507,7 @@ export async function findUserById(id: string): Promise<StoredUserRecord | null>
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
       [id]
     );
     return rows[0] ? mapD1User(rows[0]) : null;
@@ -484,7 +520,7 @@ export async function findUserByGoogleSub(googleSub: string): Promise<StoredUser
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
       [googleSub]
     );
     return rows[0] ? mapD1User(rows[0]) : null;
@@ -533,6 +569,8 @@ export async function createEmailUser(input: {
     googleSub: null,
     passwordHash: input.passwordHash,
     role: autoAdmin ? 'admin' : 'user',
+    planTier: 'free',
+    premiumExpiresAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -540,8 +578,8 @@ export async function createEmailUser(input: {
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     await executeD1Query(
-      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         record.id,
         record.email,
@@ -551,6 +589,8 @@ export async function createEmailUser(input: {
         record.googleSub,
         record.passwordHash,
         record.role,
+        record.planTier,
+        record.premiumExpiresAt,
         record.createdAt,
         record.updatedAt,
       ]
@@ -621,6 +661,8 @@ export async function upsertGoogleUser(input: {
     googleSub: input.googleSub,
     passwordHash: null,
     role: envAdmin ? 'admin' : 'user',
+    planTier: 'free',
+    premiumExpiresAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -628,8 +670,8 @@ export async function upsertGoogleUser(input: {
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     await executeD1Query(
-      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         created.id,
         created.email,
@@ -639,6 +681,8 @@ export async function upsertGoogleUser(input: {
         created.googleSub,
         created.passwordHash,
         created.role,
+        created.planTier,
+        created.premiumExpiresAt,
         created.createdAt,
         created.updatedAt,
       ]
@@ -699,13 +743,43 @@ export async function updateUserRole(
   return store.users[idx];
 }
 
+export async function updateUserSubscription(
+  userId: string,
+  planTier: PlanTier,
+  premiumExpiresAt: string | null
+): Promise<StoredUserRecord | null> {
+  const now = new Date().toISOString();
+  const nextExpiry = planTier === 'premium' ? premiumExpiresAt : null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      'UPDATE users SET plan_tier = ?, premium_expires_at = ?, updated_at = ? WHERE id = ?',
+      [planTier, nextExpiry, now, userId]
+    );
+    return findUserById(userId);
+  }
+
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.id === userId);
+  if (idx < 0) return null;
+  store.users[idx] = {
+    ...store.users[idx],
+    planTier,
+    premiumExpiresAt: nextExpiry,
+    updatedAt: now,
+  };
+  writeLocalStore(store);
+  return store.users[idx];
+}
+
 export async function listAllUsers(): Promise<
   Array<PublicUserProfile & { isEnvPinnedAdmin: boolean }>
 > {
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users ORDER BY created_at ASC LIMIT 200'
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, plan_tier, premium_expires_at, created_at, updated_at FROM users ORDER BY created_at ASC LIMIT 200'
     );
     return rows.map((row) => {
       const mapped = mapD1User(row);

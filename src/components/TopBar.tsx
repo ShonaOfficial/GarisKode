@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
+  Crown,
   Layers,
   Moon,
   ScanBarcode,
@@ -25,6 +26,7 @@ interface TopBarProps {
   onClearNotifications: () => void;
   user: AuthUser | null;
   onOpenAccountModal: () => void;
+  onOpenPricingModal: () => void;
 }
 
 const NAV_ITEMS: { id: AppView; label: string }[] = [
@@ -78,6 +80,7 @@ export function TopBar({
   onClearNotifications,
   user,
   onOpenAccountModal,
+  onOpenPricingModal,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -263,6 +266,26 @@ export function TopBar({
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenPricingModal}
+            title="Lihat Paket Free vs Premium"
+            className={`btn btn-sm h-10 min-h-0 px-2.5 sm:px-3 text-xs rounded-xl ui-btn whitespace-nowrap shrink-0 ${
+              user?.isPremiumActive || user?.role === 'admin'
+                ? 'ui-btn-secondary border-[var(--accent)]/40 text-[var(--accent-readable)]'
+                : 'ui-btn-secondary'
+            }`}
+          >
+            <Crown className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">
+              {user?.role === 'admin'
+                ? 'Pro Aktif'
+                : user?.isPremiumActive
+                  ? 'Premium'
+                  : 'Paket Pro'}
+            </span>
+          </button>
 
           <NotificationsMenu
             notifications={notifications}
