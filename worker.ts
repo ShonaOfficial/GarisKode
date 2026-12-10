@@ -19,6 +19,14 @@ import {
   validateAndNormalizeSiteSettings,
   type SiteSettingsRecord,
 } from './server/siteSettingsHelpers.ts';
+import {
+  CodeApiValidationError,
+  checkCodeApiRateLimit,
+  parseBarcodeQueryParams,
+  parseQrQueryParams,
+  renderBarcodeApi,
+  renderQrCodeApi,
+} from './server/codeApiRenderer.ts';
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -792,6 +800,28 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
     env,
     'CREATE INDEX IF NOT EXISTS idx_password_resets_email_created ON password_resets(email, created_at DESC)'
   );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS api_keys (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      key_prefix TEXT NOT NULL,
+      key_hash TEXT NOT NULL UNIQUE,
+      request_count INTEGER NOT NULL DEFAULT 0,
+      last_used_at TEXT,
+      revoked_at TEXT,
+      created_at TEXT NOT NULL
+    )`
+  );
+  await runD1(
+    env,
+    'CREATE INDEX IF NOT EXISTS idx_api_keys_user_created ON api_keys(user_id, created_at DESC)'
+  );
+  await runD1(
+    env,
+    'CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)'
+  );
   schemaReadyForKey = key;
 }
 
@@ -932,6 +962,197 @@ function mapWorkerDynamicPublicDto(row: WorkerD1DynamicRow, isOwner: boolean) {
     };
   }
   return base;
+}
+
+interface WorkerD1ApiKeyRow {
+  id: string;
+  user_id: string;
+  name: string;
+  key_prefix: string;
+  key_hash: string;
+  request_count: number | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+const WORKER_MAX_API_KEYS = 5;
+const WORKER_CODE_API_PUBLIC_LIMIT = 60;
+const WORKER_CODE_API_USER_LIMIT = 300;
+const WORKER_CODE_API_PREMIUM_LIMIT = 1000;
+
+function mapWorkerApiKeyDto(row: WorkerD1ApiKeyRow) {
+  return {
+    id: row.id,
+    name: row.name,
+    keyPrefix: row.key_prefix,
+    requestCount: Number(row.request_count) || 0,
+    lastUsedAt: row.last_used_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+function buildPublicCodeApiHeaders(extra?: Record<string, string>): Headers {
+  const headers = new Headers(extra);
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  headers.set('Access-Control-Allow-Headers', 'X-API-Key, Authorization, Content-Type');
+  headers.set(
+    'Access-Control-Expose-Headers',
+    'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-GarisKode-Tier'
+  );
+  headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+  return headers;
+}
+
+function extractWorkerCodeApiKey(request: Request, url: URL): string {
+  const queryKey =
+    (url.searchParams.get('key') || '').trim() ||
+    (url.searchParams.get('api_key') || '').trim();
+  if (queryKey) return queryKey;
+
+  const headerKey = (request.headers.get('x-api-key') || '').trim();
+  if (headerKey) return headerKey;
+
+  const authHeader = (request.headers.get('authorization') || '').trim();
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token.startsWith('gk_')) {
+      return token;
+    }
+  }
+  return '';
+}
+
+async function handleWorkerCodeRender(
+  kind: 'qr' | 'barcode',
+  request: Request,
+  url: URL,
+  env: WorkerEnv
+): Promise<Response> {
+  const headers = buildPublicCodeApiHeaders();
+  try {
+    const rawKey = extractWorkerCodeApiKey(request, url);
+    let tier: 'public' | 'user' | 'premium' = 'public';
+    let limitPerMin = WORKER_CODE_API_PUBLIC_LIMIT;
+    let maxQrSize = 1000;
+    let maxBarcodeHeight = 240;
+    const clientIp =
+      request.headers.get('cf-connecting-ip') ||
+      request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
+    let bucketKey = `ip:${clientIp}`;
+    let usedKey = false;
+
+    if (rawKey) {
+      if (!rawKey.startsWith('gk_') || rawKey.length < 24 || rawKey.length > 120) {
+        headers.set('Content-Type', 'application/json; charset=utf-8');
+        return new Response(
+          JSON.stringify({ error: 'API Key tidak valid atau format tidak dikenali.' }),
+          { status: 401, headers }
+        );
+      }
+      await ensureSchema(env);
+      const keyHash = await sha256Hex(rawKey);
+      const rows = await runD1<WorkerD1ApiKeyRow>(
+        env,
+        `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+         FROM api_keys
+         WHERE key_hash = ? AND revoked_at IS NULL
+         LIMIT 1`,
+        [keyHash]
+      );
+      const matched = rows[0];
+      if (!matched) {
+        headers.set('Content-Type', 'application/json; charset=utf-8');
+        return new Response(
+          JSON.stringify({ error: 'API Key tidak valid atau telah dicabut.' }),
+          { status: 401, headers }
+        );
+      }
+
+      const now = new Date().toISOString();
+      await runD1(
+        env,
+        'UPDATE api_keys SET request_count = COALESCE(request_count, 0) + 1, last_used_at = ? WHERE id = ?',
+        [now, matched.id]
+      );
+      usedKey = true;
+      bucketKey = `key:${matched.id}`;
+
+      const owner = await findUserById(env, matched.user_id);
+      const ownerPublic = owner ? toPublicUser(env, owner) : null;
+      if (ownerPublic && (ownerPublic.isPremiumActive || ownerPublic.role === 'admin')) {
+        tier = 'premium';
+        limitPerMin = WORKER_CODE_API_PREMIUM_LIMIT;
+        maxQrSize = 2048;
+        maxBarcodeHeight = 400;
+      } else {
+        tier = 'user';
+        limitPerMin = WORKER_CODE_API_USER_LIMIT;
+        maxQrSize = 1500;
+        maxBarcodeHeight = 320;
+      }
+    }
+
+    const decision = checkCodeApiRateLimit(bucketKey, limitPerMin);
+    headers.set('X-GarisKode-Tier', tier);
+    headers.set('X-RateLimit-Limit', String(decision.limit));
+    headers.set('X-RateLimit-Remaining', String(decision.remaining));
+    headers.set('X-RateLimit-Reset', String(decision.resetEpochSec));
+
+    if (!decision.allowed) {
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      return new Response(
+        JSON.stringify({
+          error: usedKey
+            ? `Batas permintaan API (${decision.limit}/menit) tercapai. Tunggu sebentar lalu coba lagi.`
+            : `Batas permintaan API publik (${decision.limit}/menit) tercapai. Buat API Key gratis di GarisKode untuk kuota lebih besar.`,
+        }),
+        { status: 429, headers }
+      );
+    }
+
+    const rendered =
+      kind === 'qr'
+        ? await renderQrCodeApi(parseQrQueryParams(url.searchParams, maxQrSize))
+        : await renderBarcodeApi(parseBarcodeQueryParams(url.searchParams, maxBarcodeHeight));
+
+    headers.set('Content-Type', rendered.contentType);
+    headers.set('X-Content-Type-Options', 'nosniff');
+    headers.set(
+      'Content-Disposition',
+      `inline; filename="gariskode-${kind}.${rendered.extension}"`
+    );
+    headers.set(
+      'Cache-Control',
+      usedKey ? 'private, max-age=300' : 'public, max-age=86400'
+    );
+    if (rendered.extension === 'svg') {
+      headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      return new Response(rendered.body as string, { status: 200, headers });
+    }
+    const pngCopy = new Uint8Array((rendered.body as Uint8Array).byteLength);
+    pngCopy.set(rendered.body as Uint8Array);
+    return new Response(pngCopy, { status: 200, headers });
+  } catch (err) {
+    headers.set('Content-Type', 'application/json; charset=utf-8');
+    if (err instanceof CodeApiValidationError) {
+      return new Response(JSON.stringify({ error: err.message }), {
+        status: err.status,
+        headers,
+      });
+    }
+    return new Response(
+      JSON.stringify({
+        error:
+          kind === 'qr'
+            ? 'Gagal menghasilkan gambar QR Code.'
+            : 'Gagal menghasilkan gambar Barcode 1D.',
+      }),
+      { status: 500, headers }
+    );
+  }
 }
 
 async function getSigningSecret(env: WorkerEnv): Promise<string> {
@@ -1406,6 +1627,22 @@ export default {
     if (method === 'GET' && pathname === '/api/site-config') {
       const settings = await loadSiteSettings(env);
       return jsonResponse({ config: toPublicSiteConfig(settings) });
+    }
+
+    // Public & API-keyed QR Code and 1D Barcode generator endpoints
+    if (pathname === '/api/qr' || pathname === '/api/barcode') {
+      if (method === 'OPTIONS') {
+        const headers = buildPublicCodeApiHeaders({ 'Access-Control-Max-Age': '86400' });
+        return new Response(null, { status: 204, headers });
+      }
+      if (method === 'GET') {
+        return handleWorkerCodeRender(
+          pathname === '/api/qr' ? 'qr' : 'barcode',
+          request,
+          url,
+          env
+        );
+      }
     }
 
     // Auth & API routing
@@ -2951,6 +3188,133 @@ export default {
             expiresAt,
             email: target.email,
           });
+        }
+
+        // User Developer API Keys management
+        if (method === 'GET' && pathname === '/api/api-keys') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Masuk akun untuk melihat dan mengelola API Key Anda.' },
+              401
+            );
+          }
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1ApiKeyRow>(
+            env,
+            `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+             FROM api_keys
+             WHERE user_id = ? AND revoked_at IS NULL
+             ORDER BY created_at DESC
+             LIMIT 20`,
+            [user.id]
+          );
+          const publicUser = toPublicUser(env, user);
+          const isPremium = publicUser.isPremiumActive || publicUser.role === 'admin';
+          return jsonResponse({
+            keys: rows.map(mapWorkerApiKeyDto),
+            limits: {
+              maxActiveKeys: WORKER_MAX_API_KEYS,
+              publicPerMin: WORKER_CODE_API_PUBLIC_LIMIT,
+              userPerMin: WORKER_CODE_API_USER_LIMIT,
+              premiumPerMin: WORKER_CODE_API_PREMIUM_LIMIT,
+              currentTierPerMin: isPremium
+                ? WORKER_CODE_API_PREMIUM_LIMIT
+                : WORKER_CODE_API_USER_LIMIT,
+              currentTier: isPremium ? 'premium' : 'user',
+            },
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/api-keys') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk akun terlebih dahulu untuk membuat API Key.' },
+              401
+            );
+          }
+          await ensureSchema(env);
+          const existing = await runD1<{ id: string }>(
+            env,
+            'SELECT id FROM api_keys WHERE user_id = ? AND revoked_at IS NULL',
+            [user.id]
+          );
+          if (existing.length >= WORKER_MAX_API_KEYS) {
+            return jsonResponse(
+              {
+                error: `Maksimal ${WORKER_MAX_API_KEYS} API Key aktif per akun. Cabut salah satu kunci lama terlebih dahulu.`,
+              },
+              400
+            );
+          }
+
+          const body = await readJsonBody(request);
+          const name =
+            typeof body.name === 'string' && body.name.trim()
+              ? body.name.trim().slice(0, 60)
+              : `API Key #${existing.length + 1}`;
+
+          const rawSecret = `gk_live_${randomHex(24)}`;
+          const keyPrefix = `${rawSecret.slice(0, 14)}••••••••`;
+          const keyHash = await sha256Hex(rawSecret);
+          const id = `apk_${crypto.randomUUID()}`;
+          const now = new Date().toISOString();
+
+          await runD1(
+            env,
+            `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
+            [id, user.id, name, keyPrefix, keyHash, now]
+          );
+
+          await createNotification(env, user.id, {
+            title: 'API Key Baru Dibuat',
+            message: `API Key "${name}" berhasil dibuat dan siap digunakan di aplikasi Anda.`,
+            tone: 'success',
+            category: 'account',
+          });
+
+          return jsonResponse(
+            {
+              key: {
+                id,
+                name,
+                keyPrefix,
+                requestCount: 0,
+                lastUsedAt: null,
+                createdAt: now,
+              },
+              secretKey: rawSecret,
+            },
+            201
+          );
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/api-keys/')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          }
+          const keyId = decodeURIComponent(pathname.slice('/api/api-keys/'.length));
+          if (!keyId) {
+            return jsonResponse({ error: 'ID API Key tidak valid.' }, 400);
+          }
+          await ensureSchema(env);
+          const rows = await runD1<{ id: string }>(
+            env,
+            'SELECT id FROM api_keys WHERE id = ? AND user_id = ? AND revoked_at IS NULL LIMIT 1',
+            [keyId, user.id]
+          );
+          if (!rows[0]) {
+            return jsonResponse({ error: 'API Key tidak ditemukan atau sudah dicabut.' }, 404);
+          }
+          await runD1(
+            env,
+            'UPDATE api_keys SET revoked_at = ? WHERE id = ? AND user_id = ?',
+            [new Date().toISOString(), keyId, user.id]
+          );
+          return jsonResponse({ ok: true });
         }
 
         return jsonResponse({ error: 'Endpoint API tidak ditemukan.' }, 404);

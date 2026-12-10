@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
+  Code2,
   History,
   LayoutGrid,
   Layers,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
 import { AdminView } from './components/AdminView';
+import { ApiDocsView } from './components/ApiDocsView';
 import { BatchView } from './components/BatchView';
 import { DynamicRedirectModal } from './components/DynamicRedirectModal';
 import { GuideView } from './components/GuideView';
@@ -63,6 +65,7 @@ const MOBILE_NAV: { id: AppView; label: string; Icon: typeof LayoutGrid }[] = [
   { id: 'studio', label: 'Studio', Icon: LayoutGrid },
   { id: 'scanner', label: 'Pindai', Icon: ScanLine },
   { id: 'batch', label: 'Batch', Icon: Layers },
+  { id: 'api', label: 'API', Icon: Code2 },
   { id: 'history', label: 'Riwayat', Icon: History },
   { id: 'guide', label: 'Panduan', Icon: BookOpen },
 ];
@@ -500,6 +503,15 @@ export default function App() {
           />
         )}
 
+        {activeView === 'api' && (
+          <ApiDocsView
+            user={auth.user}
+            canonicalOrigin={siteConfig.canonicalUrl}
+            onOpenAccountModal={() => setAccountModalOpen(true)}
+            onNotify={notify}
+          />
+        )}
+
         {activeView === 'guide' && (
           <GuideView
             activeFormat={config.format}
@@ -550,7 +562,7 @@ export default function App() {
       <nav
         aria-label="Navigasi bawah mobile"
         className={`md:hidden fixed bottom-0 inset-x-0 z-30 ui-header border-t border-b-0 pt-1.5 pb-safe px-1 grid ${
-          auth.user?.role === 'admin' ? 'grid-cols-6' : 'grid-cols-5'
+          auth.user?.role === 'admin' ? 'grid-cols-7' : 'grid-cols-6'
         } items-center`}
       >
         {(auth.user?.role === 'admin'

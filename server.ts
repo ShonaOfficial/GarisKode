@@ -14,6 +14,7 @@ import {
   countAdminUsers,
   createEmailUser,
   createPasswordResetRecord,
+  createUserApiKey,
   createUserNotification,
   deleteUserBarcode,
   deleteUserDynamicLink,
@@ -26,12 +27,14 @@ import {
   isEnvPinnedAdmin,
   isValidPdfFileId,
   listAllUsers,
+  listUserApiKeys,
   listUserDynamicLinks,
   listUserNotifications,
   listUserSavedBarcodes,
   markAllUserNotificationsRead,
   markUserNotificationRead,
   resolveEffectiveRole,
+  revokeUserApiKey,
   savePdfFile,
   saveSiteSettings,
   saveUserBarcode,
@@ -45,8 +48,18 @@ import {
   upsertGoogleUser,
   upsertUserDynamicLink,
   verifyAndConsumePasswordReset,
+  verifyAndTrackApiKeyByHash,
+  type StoredApiKeyRecord,
   type StoredDynamicLinkRecord,
 } from './server/cloudflareStore.ts';
+import {
+  CodeApiValidationError,
+  checkCodeApiRateLimit,
+  parseBarcodeQueryParams,
+  parseQrQueryParams,
+  renderBarcodeApi,
+  renderQrCodeApi,
+} from './server/codeApiRenderer.ts';
 import {
   calculatePremiumExpirationIso,
   clampDurationValue,
@@ -1573,6 +1586,313 @@ app.post('/api/dynamic-links/public/:slug/track', requireAllowedOrigin, async (r
   } catch (err) {
     console.error('Track dynamic link event error:', err);
     res.status(500).json({ error: 'Gagal mencatat statistik QR Dinamis.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PUBLIC & API-KEYED QR CODE / 1D BARCODE RENDERING API + USER API KEYS
+// ---------------------------------------------------------------------------
+
+const MAX_ACTIVE_API_KEYS_PER_USER = 5;
+const CODE_API_PUBLIC_LIMIT_PER_MIN = 60;
+const CODE_API_USER_LIMIT_PER_MIN = 300;
+const CODE_API_PREMIUM_LIMIT_PER_MIN = 1000;
+
+function toPublicApiKeyDto(record: StoredApiKeyRecord) {
+  return {
+    id: record.id,
+    name: record.name,
+    keyPrefix: record.keyPrefix,
+    requestCount: record.requestCount,
+    lastUsedAt: record.lastUsedAt,
+    createdAt: record.createdAt,
+  };
+}
+
+function applyPublicCodeApiCors(res: Response) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'X-API-Key, Authorization, Content-Type');
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-GarisKode-Tier'
+  );
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+}
+
+function extractRawCodeApiKey(req: Request): string {
+  const queryKey =
+    (typeof req.query['key'] === 'string' && req.query['key'].trim()) ||
+    (typeof req.query['api_key'] === 'string' && req.query['api_key'].trim()) ||
+    '';
+  if (queryKey) return queryKey;
+
+  const headerKey = req.get('x-api-key')?.trim() || '';
+  if (headerKey) return headerKey;
+
+  const authHeader = req.get('authorization')?.trim() || '';
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (token.startsWith('gk_')) {
+      return token;
+    }
+  }
+  return '';
+}
+
+function buildSearchParamsFromExpressReq(req: Request): URLSearchParams {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(req.query)) {
+    if (typeof value === 'string') {
+      params.set(key, value);
+    } else if (Array.isArray(value) && typeof value[0] === 'string') {
+      params.set(key, value[0]);
+    }
+  }
+  return params;
+}
+
+async function resolveCodeApiTierAndRateLimit(req: Request, res: Response): Promise<{
+  ok: boolean;
+  tier: 'public' | 'user' | 'premium';
+  maxQrSize: number;
+  maxBarcodeHeight: number;
+  usedKey: boolean;
+}> {
+  const rawKey = extractRawCodeApiKey(req);
+
+  let tier: 'public' | 'user' | 'premium' = 'public';
+  let limitPerMin = CODE_API_PUBLIC_LIMIT_PER_MIN;
+  let maxQrSize = 1000;
+  let maxBarcodeHeight = 240;
+  let bucketKey = `ip:${req.ip || req.socket.remoteAddress || 'unknown'}`;
+  let usedKey = false;
+
+  if (rawKey) {
+    if (!rawKey.startsWith('gk_') || rawKey.length < 24 || rawKey.length > 120) {
+      res.status(401).json({ error: 'API Key tidak valid atau format tidak dikenali.' });
+      return { ok: false, tier, maxQrSize, maxBarcodeHeight, usedKey: false };
+    }
+    const verified = await verifyAndTrackApiKeyByHash(sha256Hex(rawKey));
+    if (!verified) {
+      res.status(401).json({ error: 'API Key tidak valid atau telah dicabut.' });
+      return { ok: false, tier, maxQrSize, maxBarcodeHeight, usedKey: false };
+    }
+    usedKey = true;
+    bucketKey = `key:${verified.record.id}`;
+    const ownerPublic = verified.owner ? toPublicUser(verified.owner) : null;
+    if (ownerPublic && (ownerPublic.isPremiumActive || ownerPublic.role === 'admin')) {
+      tier = 'premium';
+      limitPerMin = CODE_API_PREMIUM_LIMIT_PER_MIN;
+      maxQrSize = 2048;
+      maxBarcodeHeight = 400;
+    } else {
+      tier = 'user';
+      limitPerMin = CODE_API_USER_LIMIT_PER_MIN;
+      maxQrSize = 1500;
+      maxBarcodeHeight = 320;
+    }
+  }
+
+  const decision = checkCodeApiRateLimit(bucketKey, limitPerMin);
+  res.setHeader('X-GarisKode-Tier', tier);
+  res.setHeader('X-RateLimit-Limit', String(decision.limit));
+  res.setHeader('X-RateLimit-Remaining', String(decision.remaining));
+  res.setHeader('X-RateLimit-Reset', String(decision.resetEpochSec));
+
+  if (!decision.allowed) {
+    res.status(429).json({
+      error: usedKey
+        ? `Batas permintaan API (${decision.limit}/menit) tercapai. Tunggu sebentar lalu coba lagi.`
+        : `Batas permintaan API publik (${decision.limit}/menit) tercapai. Buat API Key gratis di GarisKode untuk kuota lebih besar.`,
+    });
+    return { ok: false, tier, maxQrSize, maxBarcodeHeight, usedKey };
+  }
+
+  return { ok: true, tier, maxQrSize, maxBarcodeHeight, usedKey };
+}
+
+app.options('/api/qr', (_req, res) => {
+  applyPublicCodeApiCors(res);
+  res.setHeader('Access-Control-Max-Age', '86400');
+  res.status(204).end();
+});
+
+app.options('/api/barcode', (_req, res) => {
+  applyPublicCodeApiCors(res);
+  res.setHeader('Access-Control-Max-Age', '86400');
+  res.status(204).end();
+});
+
+app.get('/api/qr', async (req, res) => {
+  applyPublicCodeApiCors(res);
+  try {
+    const access = await resolveCodeApiTierAndRateLimit(req, res);
+    if (!access.ok) return;
+
+    const params = buildSearchParamsFromExpressReq(req);
+    const options = parseQrQueryParams(params, access.maxQrSize);
+    const rendered = await renderQrCodeApi(options);
+
+    res.setHeader('Content-Type', rendered.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="gariskode-qr.${rendered.extension}"`);
+    res.setHeader(
+      'Cache-Control',
+      access.usedKey ? 'private, max-age=300' : 'public, max-age=86400'
+    );
+    if (rendered.extension === 'svg') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      res.status(200).send(rendered.body);
+      return;
+    }
+    res.status(200).send(Buffer.from(rendered.body as Uint8Array));
+  } catch (err) {
+    if (err instanceof CodeApiValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    console.error('Public QR API error:', err);
+    res.status(500).json({ error: 'Gagal menghasilkan gambar QR Code.' });
+  }
+});
+
+app.get('/api/barcode', async (req, res) => {
+  applyPublicCodeApiCors(res);
+  try {
+    const access = await resolveCodeApiTierAndRateLimit(req, res);
+    if (!access.ok) return;
+
+    const params = buildSearchParamsFromExpressReq(req);
+    const options = parseBarcodeQueryParams(params, access.maxBarcodeHeight);
+    const rendered = await renderBarcodeApi(options);
+
+    res.setHeader('Content-Type', rendered.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="gariskode-barcode.${rendered.extension}"`
+    );
+    res.setHeader(
+      'Cache-Control',
+      access.usedKey ? 'private, max-age=300' : 'public, max-age=86400'
+    );
+    if (rendered.extension === 'svg') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      res.status(200).send(rendered.body);
+      return;
+    }
+    res.status(200).send(Buffer.from(rendered.body as Uint8Array));
+  } catch (err) {
+    if (err instanceof CodeApiValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    console.error('Public 1D Barcode API error:', err);
+    res.status(500).json({ error: 'Gagal menghasilkan gambar Barcode 1D.' });
+  }
+});
+
+app.get('/api/api-keys', async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Masuk akun untuk melihat dan mengelola API Key Anda.' });
+      return;
+    }
+    const publicUser = toPublicUser(user);
+    const keys = await listUserApiKeys(user.id);
+    const isPremium = publicUser.isPremiumActive || publicUser.role === 'admin';
+    res.json({
+      keys: keys.map(toPublicApiKeyDto),
+      limits: {
+        maxActiveKeys: MAX_ACTIVE_API_KEYS_PER_USER,
+        publicPerMin: CODE_API_PUBLIC_LIMIT_PER_MIN,
+        userPerMin: CODE_API_USER_LIMIT_PER_MIN,
+        premiumPerMin: CODE_API_PREMIUM_LIMIT_PER_MIN,
+        currentTierPerMin: isPremium
+          ? CODE_API_PREMIUM_LIMIT_PER_MIN
+          : CODE_API_USER_LIMIT_PER_MIN,
+        currentTier: isPremium ? 'premium' : 'user',
+      },
+    });
+  } catch (err) {
+    console.error('List API keys error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar API Key.' });
+  }
+});
+
+app.post('/api/api-keys', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Silakan masuk akun terlebih dahulu untuk membuat API Key.' });
+      return;
+    }
+
+    const existing = await listUserApiKeys(user.id);
+    if (existing.length >= MAX_ACTIVE_API_KEYS_PER_USER) {
+      res.status(400).json({
+        error: `Maksimal ${MAX_ACTIVE_API_KEYS_PER_USER} API Key aktif per akun. Cabut salah satu kunci lama terlebih dahulu.`,
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { name?: unknown };
+    const name =
+      typeof body.name === 'string' && body.name.trim()
+        ? body.name.trim().slice(0, 60)
+        : `API Key #${existing.length + 1}`;
+
+    const rawSecret = `gk_live_${crypto.randomBytes(24).toString('hex')}`;
+    const keyPrefix = `${rawSecret.slice(0, 14)}••••••••`;
+    const keyHash = sha256Hex(rawSecret);
+
+    const created = await createUserApiKey({
+      userId: user.id,
+      name,
+      keyPrefix,
+      keyHash,
+    });
+
+    await createUserNotification(user.id, {
+      title: 'API Key Baru Dibuat',
+      message: `API Key "${created.name}" berhasil dibuat dan siap digunakan di aplikasi Anda.`,
+      tone: 'success',
+      category: 'account',
+    });
+
+    res.status(201).json({
+      key: toPublicApiKeyDto(created),
+      secretKey: rawSecret,
+    });
+  } catch (err) {
+    console.error('Create API key error:', err);
+    res.status(500).json({ error: 'Gagal membuat API Key baru.' });
+  }
+});
+
+app.delete('/api/api-keys/:id', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Autentikasi diperlukan.' });
+      return;
+    }
+    const id = req.params['id'] || '';
+    if (!id) {
+      res.status(400).json({ error: 'ID API Key tidak valid.' });
+      return;
+    }
+    const revoked = await revokeUserApiKey(user.id, id);
+    if (!revoked) {
+      res.status(404).json({ error: 'API Key tidak ditemukan atau sudah dicabut.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Revoke API key error:', err);
+    res.status(500).json({ error: 'Gagal mencabut API Key.' });
   }
 });
 

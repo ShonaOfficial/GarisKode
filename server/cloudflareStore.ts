@@ -104,12 +104,25 @@ export interface StoredPdfFileRecord {
   createdAt: string;
 }
 
+export interface StoredApiKeyRecord {
+  id: string;
+  userId: string;
+  name: string;
+  keyPrefix: string;
+  keyHash: string;
+  requestCount: number;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
 interface LocalStoreSchema {
   users: StoredUserRecord[];
   notifications: StoredNotificationRecord[];
   savedBarcodes: StoredBarcodeRecord[];
   dynamicLinks: StoredDynamicLinkRecord[];
   pdfFiles?: StoredPdfFileRecord[];
+  apiKeys?: StoredApiKeyRecord[];
   passwordResets?: StoredPasswordResetRecord[];
   siteSettings?: SiteSettingsRecord | null;
 }
@@ -470,6 +483,25 @@ async function ensureD1Schema(): Promise<void> {
           created_at TEXT NOT NULL
         )
       `);
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS api_keys (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          key_prefix TEXT NOT NULL,
+          key_hash TEXT NOT NULL UNIQUE,
+          request_count INTEGER NOT NULL DEFAULT 0,
+          last_used_at TEXT,
+          revoked_at TEXT,
+          created_at TEXT NOT NULL
+        )
+      `);
+      await executeD1Query(
+        'CREATE INDEX IF NOT EXISTS idx_api_keys_user_created ON api_keys(user_id, created_at DESC)'
+      );
+      await executeD1Query(
+        'CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)'
+      );
     })().catch((err) => {
       d1SchemaPromise = null;
       throw err;
@@ -487,6 +519,7 @@ function readLocalStore(): LocalStoreSchema {
         savedBarcodes: [],
         dynamicLinks: [],
         pdfFiles: [],
+        apiKeys: [],
         passwordResets: [],
         siteSettings: null,
       };
@@ -499,6 +532,7 @@ function readLocalStore(): LocalStoreSchema {
       savedBarcodes: Array.isArray(parsed.savedBarcodes) ? parsed.savedBarcodes : [],
       dynamicLinks: Array.isArray(parsed.dynamicLinks) ? parsed.dynamicLinks : [],
       pdfFiles: Array.isArray(parsed.pdfFiles) ? parsed.pdfFiles : [],
+      apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       siteSettings: parsed.siteSettings ?? null,
     };
@@ -509,6 +543,7 @@ function readLocalStore(): LocalStoreSchema {
       savedBarcodes: [],
       dynamicLinks: [],
       pdfFiles: [],
+      apiKeys: [],
       passwordResets: [],
       siteSettings: null,
     };
@@ -1827,3 +1862,171 @@ export async function trackDynamicLinkEvent(
   return updatedRecord;
 }
 
+// ---------------------------------------------------------------------------
+// DEVELOPER API KEYS STORAGE (SHA-256 HASHED)
+// ---------------------------------------------------------------------------
+
+interface D1ApiKeyRow {
+  id: string;
+  user_id: string;
+  name: string;
+  key_prefix: string;
+  key_hash: string;
+  request_count: number | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+function mapD1ApiKey(row: D1ApiKeyRow): StoredApiKeyRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    name: row.name,
+    keyPrefix: row.key_prefix,
+    keyHash: row.key_hash,
+    requestCount: Number(row.request_count) || 0,
+    lastUsedAt: row.last_used_at ?? null,
+    revokedAt: row.revoked_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+export async function listUserApiKeys(userId: string): Promise<StoredApiKeyRecord[]> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1ApiKeyRow>(
+      `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+       FROM api_keys
+       WHERE user_id = ? AND revoked_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      [userId]
+    );
+    return rows.map(mapD1ApiKey);
+  }
+
+  const store = readLocalStore();
+  return (store.apiKeys ?? [])
+    .filter((k) => k.userId === userId && !k.revokedAt)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 20);
+}
+
+export async function createUserApiKey(input: {
+  userId: string;
+  name: string;
+  keyPrefix: string;
+  keyHash: string;
+}): Promise<StoredApiKeyRecord> {
+  const record: StoredApiKeyRecord = {
+    id: `apk_${crypto.randomUUID()}`,
+    userId: input.userId,
+    name: input.name.trim().slice(0, 60) || 'Kunci API GarisKode',
+    keyPrefix: input.keyPrefix,
+    keyHash: input.keyHash,
+    requestCount: 0,
+    lastUsedAt: null,
+    revokedAt: null,
+    createdAt: new Date().toISOString(),
+  };
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
+      [
+        record.id,
+        record.userId,
+        record.name,
+        record.keyPrefix,
+        record.keyHash,
+        record.createdAt,
+      ]
+    );
+    return record;
+  }
+
+  const store = readLocalStore();
+  store.apiKeys = [record, ...(store.apiKeys ?? [])];
+  writeLocalStore(store);
+  return record;
+}
+
+export async function revokeUserApiKey(userId: string, keyId: string): Promise<boolean> {
+  const now = new Date().toISOString();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{ id: string }>(
+      'SELECT id FROM api_keys WHERE id = ? AND user_id = ? AND revoked_at IS NULL LIMIT 1',
+      [keyId, userId]
+    );
+    if (!rows[0]) return false;
+    await executeD1Query(
+      'UPDATE api_keys SET revoked_at = ? WHERE id = ? AND user_id = ?',
+      [now, keyId, userId]
+    );
+    return true;
+  }
+
+  const store = readLocalStore();
+  let found = false;
+  store.apiKeys = (store.apiKeys ?? []).map((item) => {
+    if (item.id === keyId && item.userId === userId && !item.revokedAt) {
+      found = true;
+      return { ...item, revokedAt: now };
+    }
+    return item;
+  });
+  if (found) {
+    writeLocalStore(store);
+  }
+  return found;
+}
+
+export async function verifyAndTrackApiKeyByHash(
+  keyHash: string
+): Promise<{ record: StoredApiKeyRecord; owner: StoredUserRecord | null } | null> {
+  const now = new Date().toISOString();
+  let matched: StoredApiKeyRecord | null = null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1ApiKeyRow>(
+      `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+       FROM api_keys
+       WHERE key_hash = ? AND revoked_at IS NULL
+       LIMIT 1`,
+      [keyHash]
+    );
+    if (!rows[0]) return null;
+    matched = mapD1ApiKey(rows[0]);
+    await executeD1Query(
+      'UPDATE api_keys SET request_count = COALESCE(request_count, 0) + 1, last_used_at = ? WHERE id = ?',
+      [now, matched.id]
+    );
+    matched = {
+      ...matched,
+      requestCount: matched.requestCount + 1,
+      lastUsedAt: now,
+    };
+  } else {
+    const store = readLocalStore();
+    const list = store.apiKeys ?? [];
+    const idx = list.findIndex((k) => k.keyHash === keyHash && !k.revokedAt);
+    if (idx < 0) return null;
+    const updated: StoredApiKeyRecord = {
+      ...list[idx],
+      requestCount: (list[idx].requestCount || 0) + 1,
+      lastUsedAt: now,
+    };
+    list[idx] = updated;
+    store.apiKeys = list;
+    writeLocalStore(store);
+    matched = updated;
+  }
+
+  const owner = await findUserById(matched.userId);
+  return { record: matched, owner };
+}

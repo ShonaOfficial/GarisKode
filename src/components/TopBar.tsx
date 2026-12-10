@@ -34,6 +34,7 @@ const NAV_ITEMS: { id: AppView; label: string }[] = [
   { id: 'scanner', label: 'Pindai' },
   { id: 'batch', label: 'Batch' },
   { id: 'history', label: 'Riwayat' },
+  { id: 'api', label: 'API' },
   { id: 'guide', label: 'Panduan' },
 ];
 
