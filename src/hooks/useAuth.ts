@@ -4,6 +4,7 @@ import type { AuthUser, StorageMode } from '../types/barcode';
 interface AuthState {
   user: AuthUser | null;
   loading: boolean;
+  canClaimAdmin: boolean;
   storageMode: StorageMode;
   googleOAuthConfigured: boolean;
 }
@@ -12,6 +13,7 @@ export function useAuth() {
   const [state, setState] = useState<AuthState>({
     user: null,
     loading: true,
+    canClaimAdmin: false,
     storageMode: 'local-server',
     googleOAuthConfigured: false,
   });
@@ -37,12 +39,14 @@ export function useAuth() {
       const data = (await res.json()) as {
         authenticated: boolean;
         user: AuthUser | null;
+        canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         googleOAuthConfigured?: boolean;
       };
       setState({
         user: data.authenticated ? data.user : null,
         loading: false,
+        canClaimAdmin: Boolean(data.canClaimAdmin),
         storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : 'local-server',
         googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
       });
@@ -67,6 +71,7 @@ export function useAuth() {
       });
       const data = (await res.json()) as {
         user?: AuthUser;
+        canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         error?: string;
       };
@@ -77,6 +82,8 @@ export function useAuth() {
         ...prev,
         user: data.user ?? null,
         loading: false,
+        canClaimAdmin:
+          typeof data.canClaimAdmin === 'boolean' ? data.canClaimAdmin : prev.canClaimAdmin,
         storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : prev.storageMode,
       }));
       return data.user;
@@ -94,6 +101,7 @@ export function useAuth() {
       });
       const data = (await res.json()) as {
         user?: AuthUser;
+        canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         error?: string;
       };
@@ -104,12 +112,35 @@ export function useAuth() {
         ...prev,
         user: data.user ?? null,
         loading: false,
+        canClaimAdmin:
+          typeof data.canClaimAdmin === 'boolean' ? data.canClaimAdmin : prev.canClaimAdmin,
         storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : prev.storageMode,
       }));
       return data.user;
     },
     []
   );
+
+  const claimAdminAccess = useCallback(async () => {
+    const res = await fetch('/api/admin/claim', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const data = (await res.json()) as {
+      user?: AuthUser;
+      canClaimAdmin?: boolean;
+      error?: string;
+    };
+    if (!res.ok || !data.user) {
+      throw new Error(data.error || 'Gagal mengklaim akses Admin.');
+    }
+    setState((prev) => ({
+      ...prev,
+      user: data.user ?? prev.user,
+      canClaimAdmin: Boolean(data.canClaimAdmin),
+    }));
+    return data.user;
+  }, []);
 
   const updateProfileName = useCallback(async (name: string) => {
     const res = await fetch('/api/auth/profile', {
@@ -231,6 +262,7 @@ export function useAuth() {
   return {
     user: state.user,
     loading: state.loading,
+    canClaimAdmin: state.canClaimAdmin,
     storageMode: state.storageMode,
     googleOAuthConfigured: state.googleOAuthConfigured,
     googlePending,
@@ -238,6 +270,7 @@ export function useAuth() {
     registerWithEmail,
     loginWithEmail,
     startGoogleLogin,
+    claimAdminAccess,
     updateProfileName,
     logout,
   };

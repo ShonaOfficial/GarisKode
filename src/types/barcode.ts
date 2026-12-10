@@ -14,7 +14,7 @@ export type TextAlign = 'left' | 'center' | 'right';
 export type TextPosition = 'bottom' | 'top';
 export type BarcodeFontFamily = 'JetBrains Mono' | 'DM Sans' | 'Plus Jakarta Sans' | 'monospace';
 export type PngScale = 1 | 2 | 4;
-export type AppView = 'studio' | 'scanner' | 'batch' | 'history' | 'guide';
+export type AppView = 'studio' | 'scanner' | 'batch' | 'history' | 'guide' | 'admin';
 export type UiTheme = 'dark-neon' | 'glass' | 'neumorph';
 export type QrErrorCorrection = 'L' | 'M' | 'Q' | 'H';
 export type QrModuleStyle = 'square' | 'rounded' | 'dots';
@@ -147,6 +147,12 @@ export interface ContrastAnalysis {
 }
 
 export type StorageMode = 'cloudflare-d1' | 'local-server';
+export type UserRole = 'admin' | 'user';
+export type RobotsMetaPolicy =
+  | 'index, follow'
+  | 'noindex, follow'
+  | 'index, nofollow'
+  | 'noindex, nofollow';
 
 export interface AuthUser {
   id: string;
@@ -154,7 +160,54 @@ export interface AuthUser {
   name: string;
   avatarUrl: string | null;
   provider: 'email' | 'google';
+  role: UserRole;
   createdAt: string;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: 'email' | 'google';
+  role: UserRole;
+  isEnvPinnedAdmin: boolean;
+  createdAt: string;
+}
+
+export interface SiteSettings {
+  siteTitle: string;
+  siteDescription: string;
+  canonicalUrl: string;
+  robotsMeta: RobotsMetaPolicy;
+  gscVerificationToken: string;
+  bingVerificationToken: string;
+  metaDomainVerification: string;
+  adsenseClientId: string;
+  adsenseAutoAdsEnabled: boolean;
+  adsenseSlotEnabled: boolean;
+  adsenseBannerSlot: string;
+  adsTxtContent: string;
+  gaMeasurementId: string;
+  gtmContainerId: string;
+  robotsTxtContent: string;
+  announcementEnabled: boolean;
+  announcementText: string;
+  updatedAt: string;
+  updatedBy: string | null;
+}
+
+export interface PublicSiteConfig {
+  siteTitle: string;
+  siteDescription: string;
+  canonicalUrl: string;
+  adsenseClientId: string;
+  adsenseAutoAdsEnabled: boolean;
+  adsenseSlotEnabled: boolean;
+  adsenseBannerSlot: string;
+  gaMeasurementId: string;
+  announcementEnabled: boolean;
+  announcementText: string;
 }
 
 export interface AppNotification {
@@ -166,3 +219,4 @@ export interface AppNotification {
   read: boolean;
   createdAt: string;
 }
+

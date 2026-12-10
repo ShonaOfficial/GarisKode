@@ -1,27 +1,45 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
+  D1ConfigError,
+  canUserClaimFirstAdmin,
   clearUserBarcodes,
   clearUserNotifications,
+  countAdminUsers,
   createEmailUser,
   createUserNotification,
   deleteUserBarcode,
   findUserByEmail,
   findUserById,
+  getSiteSettings,
   isCloudflareD1Configured,
+  isEnvPinnedAdmin,
+  listAllUsers,
   listUserNotifications,
   listUserSavedBarcodes,
   markAllUserNotificationsRead,
   markUserNotificationRead,
+  resolveEffectiveRole,
+  saveSiteSettings,
   saveUserBarcode,
   toPublicUser,
   updateUserName,
+  updateUserRole,
   upsertGoogleUser,
 } from './server/cloudflareStore.ts';
+import {
+  applySiteSettingsToHtml,
+  buildAdsTxtOutput,
+  buildRobotsTxtOutput,
+  buildSitemapXmlOutput,
+  toPublicSiteConfig,
+  validateAndNormalizeSiteSettings,
+} from './server/siteSettingsHelpers.ts';
 import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
@@ -85,10 +103,21 @@ function verifyPassword(password: string, storedHash: string | null): boolean {
   }
 }
 
+function cleanSecret(value: string | undefined): string {
+  const trimmed = (value || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function isGoogleOAuthConfigured(): boolean {
   return Boolean(
-    (process.env['GOOGLE_CLIENT_ID'] || '').trim() &&
-      (process.env['GOOGLE_CLIENT_SECRET'] || '').trim()
+    cleanSecret(process.env['GOOGLE_CLIENT_ID']) &&
+      cleanSecret(process.env['GOOGLE_CLIENT_SECRET'])
   );
 }
 
@@ -108,6 +137,19 @@ async function resolveAuthenticatedUser(req: Request) {
   return user ?? null;
 }
 
+async function requireAdminUser(req: Request, res: Response) {
+  const user = await resolveAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+    return null;
+  }
+  if (resolveEffectiveRole(user) !== 'admin') {
+    res.status(403).json({ error: 'Akses ditolak. Hanya Admin website yang dapat membuka pengaturan ini.' });
+    return null;
+  }
+  return user;
+}
+
 // ---------------------------------------------------------------------------
 // AUTH & ACCOUNT ENDPOINTS (Cloudflare D1 / Local Server Store)
 // ---------------------------------------------------------------------------
@@ -115,9 +157,16 @@ async function resolveAuthenticatedUser(req: Request) {
 app.get('/api/auth/me', async (req, res) => {
   try {
     const user = await resolveAuthenticatedUser(req);
+    let canClaimAdmin = false;
+    try {
+      canClaimAdmin = await canUserClaimFirstAdmin();
+    } catch {
+      canClaimAdmin = false;
+    }
     res.json({
       authenticated: Boolean(user),
       user: user ? toPublicUser(user) : null,
+      canClaimAdmin,
       storageMode: isCloudflareD1Configured() ? 'cloudflare-d1' : 'local-server',
       googleOAuthConfigured: isGoogleOAuthConfigured(),
     });
@@ -182,11 +231,17 @@ app.post('/api/auth/register', requireAllowedOrigin, async (req, res) => {
 
     res.status(201).json({
       user: toPublicUser(user),
+      canClaimAdmin: await canUserClaimFirstAdmin(),
       storageMode: isCloudflareD1Configured() ? 'cloudflare-d1' : 'local-server',
     });
   } catch (err) {
     console.error('Register error:', err);
-    res.status(500).json({ error: 'Gagal membuat akun baru.' });
+    res.status(500).json({
+      error:
+        err instanceof D1ConfigError
+          ? err.message
+          : 'Gagal membuat akun baru.',
+    });
   }
 });
 
@@ -234,11 +289,17 @@ app.post('/api/auth/login', requireAllowedOrigin, async (req, res) => {
 
     res.json({
       user: toPublicUser(user),
+      canClaimAdmin: await canUserClaimFirstAdmin(),
       storageMode: isCloudflareD1Configured() ? 'cloudflare-d1' : 'local-server',
     });
   } catch (err) {
     console.error('Login error:', err);
-    res.status(500).json({ error: 'Gagal memproses login.' });
+    res.status(500).json({
+      error:
+        err instanceof D1ConfigError
+          ? err.message
+          : 'Gagal memproses login.',
+    });
   }
 });
 
@@ -266,7 +327,9 @@ app.patch('/api/auth/profile', requireAllowedOrigin, async (req, res) => {
     res.json({ user: toPublicUser(updated) });
   } catch (err) {
     console.error('Profile update error:', err);
-    res.status(500).json({ error: 'Gagal memperbarui profil.' });
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memperbarui profil.',
+    });
   }
 });
 
@@ -279,8 +342,8 @@ app.post('/api/auth/logout', requireAllowedOrigin, (req, res) => {
 
 // Google OAuth 2.0 Popup Flow
 app.get('/api/auth/google/url', (_req, res) => {
-  const clientId = (process.env['GOOGLE_CLIENT_ID'] || '').trim();
-  const clientSecret = (process.env['GOOGLE_CLIENT_SECRET'] || '').trim();
+  const clientId = cleanSecret(process.env['GOOGLE_CLIENT_ID']);
+  const clientSecret = cleanSecret(process.env['GOOGLE_CLIENT_SECRET']);
   if (!clientId || !clientSecret) {
     res.status(400).json({
       code: 'GOOGLE_OAUTH_NOT_CONFIGURED',
@@ -328,8 +391,8 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 
   try {
-    const clientId = (process.env['GOOGLE_CLIENT_ID'] || '').trim();
-    const clientSecret = (process.env['GOOGLE_CLIENT_SECRET'] || '').trim();
+    const clientId = cleanSecret(process.env['GOOGLE_CLIENT_ID']);
+    const clientSecret = cleanSecret(process.env['GOOGLE_CLIENT_SECRET']);
 
     const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
       method: 'POST',
@@ -633,6 +696,220 @@ app.delete('/api/user-data/history', requireAllowedOrigin, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// ADMIN & SITE SETTINGS ENDPOINTS (AdSense, Search Console, Analytics, SEO)
+// ---------------------------------------------------------------------------
+
+app.get('/api/site-config', async (_req, res) => {
+  try {
+    const settings = await getSiteSettings();
+    res.json({ config: toPublicSiteConfig(settings) });
+  } catch (err) {
+    console.error('Public site config error:', err);
+    res.status(500).json({ error: 'Gagal memuat konfigurasi situs.' });
+  }
+});
+
+app.post('/api/admin/claim', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Silakan masuk akun terlebih dahulu untuk mengklaim Admin.' });
+      return;
+    }
+
+    if (resolveEffectiveRole(user) === 'admin') {
+      res.json({ user: toPublicUser(user), canClaimAdmin: false });
+      return;
+    }
+
+    const eligible = await canUserClaimFirstAdmin();
+    if (!eligible) {
+      res.status(403).json({
+        error:
+          'Akses Admin utama sudah diklaim atau dikunci lewat ADMIN_EMAIL di Secrets. Minta Admin saat ini untuk mengangkat akun Anda.',
+      });
+      return;
+    }
+
+    const promoted = await updateUserRole(user.id, 'admin');
+    if (!promoted) {
+      res.status(404).json({ error: 'Akun tidak ditemukan.' });
+      return;
+    }
+
+    await createUserNotification(promoted.id, {
+      title: 'Akses Admin Aktif',
+      message: 'Akun Anda kini menjadi Admin Utama GarisKode. Kelola AdSense, Search Console, & SEO melalui tab Admin.',
+      tone: 'success',
+      category: 'account',
+    });
+
+    res.json({
+      user: toPublicUser(promoted),
+      canClaimAdmin: false,
+    });
+  } catch (err) {
+    console.error('Admin claim error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal mengklaim akses Admin.',
+    });
+  }
+});
+
+app.get('/api/admin/settings', async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const settings = await getSiteSettings();
+    res.json({
+      settings,
+      storageMode: isCloudflareD1Configured() ? 'cloudflare-d1' : 'local-server',
+    });
+  } catch (err) {
+    console.error('Load admin settings error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memuat pengaturan admin.',
+    });
+  }
+});
+
+app.put('/api/admin/settings', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    let normalized;
+    try {
+      normalized = validateAndNormalizeSiteSettings(body, admin.email);
+    } catch (validationErr) {
+      res.status(400).json({
+        error:
+          validationErr instanceof Error
+            ? validationErr.message
+            : 'Format pengaturan tidak valid.',
+      });
+      return;
+    }
+
+    const saved = await saveSiteSettings(normalized);
+    await createUserNotification(admin.id, {
+      title: 'Pengaturan Website Disimpan',
+      message: `Konfigurasi AdSense, Search Console & SEO diperbarui${
+        isCloudflareD1Configured() ? ' di Cloudflare D1.' : '.'
+      }`,
+      tone: 'success',
+      category: 'system',
+    });
+
+    res.json({
+      settings: saved,
+      publicConfig: toPublicSiteConfig(saved),
+    });
+  } catch (err) {
+    console.error('Save admin settings error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal menyimpan pengaturan website.',
+    });
+  }
+});
+
+app.get('/api/admin/users', async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const users = await listAllUsers();
+    res.json({ users });
+  } catch (err) {
+    console.error('List admin users error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memuat daftar pengguna.',
+    });
+  }
+});
+
+app.patch('/api/admin/users/:id/role', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const targetId = req.params['id'];
+    const body = (req.body || {}) as { role?: unknown };
+    const nextRole = body.role === 'admin' || body.role === 'user' ? body.role : null;
+
+    if (!targetId || !nextRole) {
+      res.status(400).json({ error: 'Parameter pengguna atau peran tidak valid.' });
+      return;
+    }
+
+    const target = await findUserById(targetId);
+    if (!target) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    if (nextRole === 'user' && isEnvPinnedAdmin(target.email)) {
+      res.status(400).json({
+        error: 'Email ini dikunci sebagai Admin melalui variabel ADMIN_EMAIL di Secrets.',
+      });
+      return;
+    }
+
+    if (nextRole === 'user' && resolveEffectiveRole(target) === 'admin') {
+      const adminCount = await countAdminUsers();
+      if (adminCount <= 1) {
+        res.status(400).json({
+          error: 'Tidak dapat menurunkan peran Admin terakhir. Harus ada minimal satu Admin.',
+        });
+        return;
+      }
+    }
+
+    const updated = await updateUserRole(target.id, nextRole);
+    res.json({
+      user: updated ? toPublicUser(updated) : null,
+    });
+  } catch (err) {
+    console.error('Update user role error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal mengubah peran pengguna.',
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// WEBMASTER FILES (/ads.txt, /robots.txt, /sitemap.xml)
+// ---------------------------------------------------------------------------
+
+app.get('/ads.txt', async (_req, res) => {
+  try {
+    const settings = await getSiteSettings();
+    const content = buildAdsTxtOutput(settings);
+    res.type('text/plain; charset=utf-8').send(content);
+  } catch {
+    res.type('text/plain; charset=utf-8').send('');
+  }
+});
+
+app.get('/robots.txt', async (req, res) => {
+  try {
+    const settings = await getSiteSettings();
+    const fallbackOrigin = `${req.protocol}://${req.get('host') || 'gariskode.my.id'}`;
+    res.type('text/plain; charset=utf-8').send(buildRobotsTxtOutput(settings, fallbackOrigin));
+  } catch {
+    res.type('text/plain; charset=utf-8').send('User-agent: *\nAllow: /\n');
+  }
+});
+
+app.get('/sitemap.xml', async (req, res) => {
+  try {
+    const settings = await getSiteSettings();
+    const fallbackOrigin = `${req.protocol}://${req.get('host') || 'gariskode.my.id'}`;
+    res.type('application/xml; charset=utf-8').send(buildSitemapXmlOutput(settings, fallbackOrigin));
+  } catch {
+    res.status(500).type('text/plain').send('Failed to render sitemap');
+  }
+});
+
+// ---------------------------------------------------------------------------
 // VITE MIDDLEWARE (DEV) & STATIC DIST SERVING (PROD) ON PORT 3000
 // ---------------------------------------------------------------------------
 
@@ -643,12 +920,53 @@ async function startServer() {
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
+    // Inject AdSense, Search Console, Analytics & SEO tags into index.html for crawlers & browsers
+    app.use(async (req, res, next) => {
+      if (
+        req.method !== 'GET' ||
+        req.path.startsWith('/api') ||
+        req.path.startsWith('/auth') ||
+        req.path.startsWith('/@') ||
+        req.path.startsWith('/src') ||
+        req.path.startsWith('/node_modules') ||
+        req.path.includes('.')
+      ) {
+        next();
+        return;
+      }
+
+      const accept = req.headers.accept || '';
+      if (!accept.includes('text/html') && accept !== '*/*') {
+        next();
+        return;
+      }
+
+      try {
+        const indexPath = path.resolve('index.html');
+        const template = fs.readFileSync(indexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+        const settings = await getSiteSettings();
+        const html = applySiteSettingsToHtml(transformed, settings);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve('dist');
-    app.use(express.static(distPath));
-    app.get(/.*/, (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.use(express.static(distPath, { index: false }));
+    app.get(/.*/, async (_req, res) => {
+      try {
+        const template = fs.readFileSync(path.join(distPath, 'index.html'), 'utf8');
+        const settings = await getSiteSettings();
+        const html = applySiteSettingsToHtml(template, settings);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      } catch {
+        res.sendFile(path.join(distPath, 'index.html'));
+      }
     });
   }
 

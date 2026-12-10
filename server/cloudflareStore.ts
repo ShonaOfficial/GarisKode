@@ -2,6 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {
+  DEFAULT_SITE_SETTINGS,
+  type SiteSettingsRecord,
+} from './siteSettingsHelpers.ts';
+
+export type UserRole = 'admin' | 'user';
+
 export interface StoredUserRecord {
   id: string;
   email: string;
@@ -10,6 +17,7 @@ export interface StoredUserRecord {
   provider: 'email' | 'google';
   googleSub: string | null;
   passwordHash: string | null;
+  role: UserRole;
   createdAt: string;
   updatedAt: string;
 }
@@ -20,6 +28,7 @@ export interface PublicUserProfile {
   name: string;
   avatarUrl: string | null;
   provider: 'email' | 'google';
+  role: UserRole;
   createdAt: string;
 }
 
@@ -61,6 +70,7 @@ interface LocalStoreSchema {
   notifications: StoredNotificationRecord[];
   savedBarcodes: StoredBarcodeRecord[];
   dynamicLinks: StoredDynamicLinkRecord[];
+  siteSettings?: SiteSettingsRecord | null;
 }
 
 const DATA_DIR = path.resolve('.data');
@@ -72,16 +82,61 @@ interface D1Config {
   databaseId: string;
 }
 
+export class D1ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'D1ConfigError';
+  }
+}
+
+const UUID_REGEX = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const ACCOUNT_ID_REGEX = /^[0-9a-f]{32}$/i;
+
+function stripWrappingQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 function getD1Config(): D1Config | null {
-  const accountId = (process.env['CLOUDFLARE_ACCOUNT_ID'] || '').trim();
-  const apiToken = (process.env['CLOUDFLARE_API_TOKEN'] || '').trim();
-  const databaseId = (process.env['CLOUDFLARE_D1_DATABASE_ID'] || '').trim();
-  if (!accountId || !apiToken || !databaseId) return null;
-  return { accountId, apiToken, databaseId };
+  const rawAccount = stripWrappingQuotes(process.env['CLOUDFLARE_ACCOUNT_ID'] || '');
+  const apiToken = stripWrappingQuotes(process.env['CLOUDFLARE_API_TOKEN'] || '');
+  const rawDatabase = stripWrappingQuotes(process.env['CLOUDFLARE_D1_DATABASE_ID'] || '');
+  if (!rawAccount || !apiToken || !rawDatabase) return null;
+
+  // If user pasted a Cloudflare dashboard URL into Account ID, extract the 32-hex account ID
+  const accountHexMatch = rawAccount.match(/\b([0-9a-f]{32})\b/i);
+  const accountId = accountHexMatch ? accountHexMatch[1] : rawAccount;
+
+  return { accountId, apiToken, databaseId: rawDatabase };
 }
 
 export function isCloudflareD1Configured(): boolean {
   return getD1Config() !== null;
+}
+
+export function getAdminEmailsFromEnv(): string[] {
+  const raw = stripWrappingQuotes(process.env['ADMIN_EMAIL'] || '');
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isEnvPinnedAdmin(email: string): boolean {
+  const clean = email.trim().toLowerCase();
+  return getAdminEmailsFromEnv().includes(clean);
+}
+
+export function resolveEffectiveRole(user: Pick<StoredUserRecord, 'email' | 'role'>): UserRole {
+  if (isEnvPinnedAdmin(user.email)) return 'admin';
+  return user.role === 'admin' ? 'admin' : 'user';
 }
 
 export function toPublicUser(user: StoredUserRecord): PublicUserProfile {
@@ -91,11 +146,84 @@ export function toPublicUser(user: StoredUserRecord): PublicUserProfile {
     name: user.name,
     avatarUrl: user.avatarUrl,
     provider: user.provider,
+    role: resolveEffectiveRole(user),
     createdAt: user.createdAt,
   };
 }
 
 let d1SchemaPromise: Promise<void> | null = null;
+let cachedResolvedDbKey: string | null = null;
+let cachedResolvedDbUuid: string | null = null;
+
+async function resolveD1DatabaseUuid(cfg: D1Config): Promise<string> {
+  // 1. If raw value already contains a valid UUID (or dashboard URL containing UUID), extract it
+  const uuidMatch = cfg.databaseId.match(UUID_REGEX);
+  if (uuidMatch) {
+    return uuidMatch[0];
+  }
+
+  // 2. Detect accidentally swapped or duplicated CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_D1_DATABASE_ID
+  if (UUID_REGEX.test(cfg.accountId) && ACCOUNT_ID_REGEX.test(cfg.databaseId)) {
+    throw new D1ConfigError(
+      'Nilai CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_D1_DATABASE_ID tertukar di Settings > Secrets. Account ID berupa 32 karakter hex (tanpa tanda hubung), sedangkan Database ID berupa UUID (dengan tanda hubung "-").'
+    );
+  }
+  if (
+    ACCOUNT_ID_REGEX.test(cfg.databaseId) &&
+    cfg.databaseId.toLowerCase() === cfg.accountId.toLowerCase()
+  ) {
+    throw new D1ConfigError(
+      'CLOUDFLARE_D1_DATABASE_ID saat ini terisi Account ID (32 karakter hex). Ganti dengan D1 Database ID berupa UUID (format xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).'
+    );
+  }
+
+  // 3. Check cached resolution for database name -> UUID lookup
+  const cacheKey = `${cfg.accountId}:${cfg.databaseId}`;
+  if (cachedResolvedDbKey === cacheKey && cachedResolvedDbUuid) {
+    return cachedResolvedDbUuid;
+  }
+
+  // 4. If user entered the D1 database name (e.g. "gariskode-db") instead of its UUID, resolve via D1 List API
+  const listUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+    cfg.accountId
+  )}/d1/database?name=${encodeURIComponent(cfg.databaseId)}`;
+
+  const listResp = await fetch(listUrl, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${cfg.apiToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  const listData = (await listResp.json().catch(() => ({}))) as {
+    success?: boolean;
+    errors?: Array<{ message?: string }>;
+    result?: Array<{ uuid?: string; name?: string }>;
+  };
+
+  if (!listResp.ok || listData.success === false) {
+    const apiErr = listData.errors?.[0]?.message || `HTTP ${listResp.status}`;
+    throw new D1ConfigError(
+      `CLOUDFLARE_D1_DATABASE_ID ("${cfg.databaseId}") bukan UUID yang valid, dan gagal mencari database via Cloudflare API (${apiErr}). Pastikan CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (izin D1 Read & Edit), dan CLOUDFLARE_D1_DATABASE_ID (UUID dengan "-") sudah benar.`
+    );
+  }
+
+  const exactMatch =
+    listData.result?.find(
+      (db) => db.name?.toLowerCase() === cfg.databaseId.toLowerCase() && db.uuid
+    ) ?? (listData.result?.length === 1 ? listData.result[0] : undefined);
+
+  if (exactMatch?.uuid && UUID_REGEX.test(exactMatch.uuid)) {
+    cachedResolvedDbKey = cacheKey;
+    cachedResolvedDbUuid = exactMatch.uuid;
+    return exactMatch.uuid;
+  }
+
+  throw new D1ConfigError(
+    `CLOUDFLARE_D1_DATABASE_ID ("${cfg.databaseId}") bukan UUID yang valid dan database dengan nama tersebut tidak ditemukan. Salin UUID Database ID (format xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx) dari Cloudflare Dashboard → Workers & Pages → D1 SQL Database.`
+  );
+}
 
 async function executeD1Query<T = Record<string, unknown>>(
   sql: string,
@@ -103,12 +231,13 @@ async function executeD1Query<T = Record<string, unknown>>(
 ): Promise<T[]> {
   const cfg = getD1Config();
   if (!cfg) {
-    throw new Error('Cloudflare D1 is not configured.');
+    throw new D1ConfigError('Cloudflare D1 is not configured.');
   }
 
+  const databaseUuid = await resolveD1DatabaseUuid(cfg);
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
     cfg.accountId
-  )}/d1/database/${encodeURIComponent(cfg.databaseId)}/query`;
+  )}/d1/database/${encodeURIComponent(databaseUuid)}/query`;
 
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -132,6 +261,11 @@ async function executeD1Query<T = Record<string, unknown>>(
   if (!response.ok || !payload.success) {
     const firstError =
       payload.errors?.[0]?.message || `Cloudflare D1 HTTP ${response.status}`;
+    if (firstError.toLowerCase().includes('invalid uuid')) {
+      throw new D1ConfigError(
+        'CLOUDFLARE_D1_DATABASE_ID tidak valid (harus berupa UUID dengan tanda hubung "-", bukan nama database atau Account ID).'
+      );
+    }
     throw new Error(firstError);
   }
 
@@ -155,7 +289,25 @@ async function ensureD1Schema(): Promise<void> {
           provider TEXT NOT NULL DEFAULT 'email',
           google_sub TEXT UNIQUE,
           password_hash TEXT,
+          role TEXT NOT NULL DEFAULT 'user',
           created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `);
+      // Safe migration for existing D1 tables created before role column existed
+      try {
+        await executeD1Query(`ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (!msg.includes('duplicate column')) {
+          throw err;
+        }
+      }
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS site_settings (
+          id TEXT PRIMARY KEY,
+          settings_json TEXT NOT NULL,
+          updated_by TEXT,
           updated_at TEXT NOT NULL
         )
       `);
@@ -207,7 +359,7 @@ async function ensureD1Schema(): Promise<void> {
 function readLocalStore(): LocalStoreSchema {
   try {
     if (!fs.existsSync(LOCAL_STORE_PATH)) {
-      return { users: [], notifications: [], savedBarcodes: [], dynamicLinks: [] };
+      return { users: [], notifications: [], savedBarcodes: [], dynamicLinks: [], siteSettings: null };
     }
     const raw = fs.readFileSync(LOCAL_STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LocalStoreSchema>;
@@ -216,9 +368,10 @@ function readLocalStore(): LocalStoreSchema {
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       savedBarcodes: Array.isArray(parsed.savedBarcodes) ? parsed.savedBarcodes : [],
       dynamicLinks: Array.isArray(parsed.dynamicLinks) ? parsed.dynamicLinks : [],
+      siteSettings: parsed.siteSettings ?? null,
     };
   } catch {
-    return { users: [], notifications: [], savedBarcodes: [], dynamicLinks: [] };
+    return { users: [], notifications: [], savedBarcodes: [], dynamicLinks: [], siteSettings: null };
   }
 }
 
@@ -239,6 +392,7 @@ interface D1UserRow {
   provider: string;
   google_sub: string | null;
   password_hash: string | null;
+  role?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -252,6 +406,7 @@ function mapD1User(row: D1UserRow): StoredUserRecord {
     provider: row.provider === 'google' ? 'google' : 'email',
     googleSub: row.google_sub ?? null,
     passwordHash: row.password_hash ?? null,
+    role: row.role === 'admin' ? 'admin' : 'user',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -262,7 +417,7 @@ export async function findUserByEmail(email: string): Promise<StoredUserRecord |
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
       [cleanEmail]
     );
     return rows[0] ? mapD1User(rows[0]) : null;
@@ -275,7 +430,7 @@ export async function findUserById(id: string): Promise<StoredUserRecord | null>
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
       [id]
     );
     return rows[0] ? mapD1User(rows[0]) : null;
@@ -288,7 +443,7 @@ export async function findUserByGoogleSub(googleSub: string): Promise<StoredUser
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1UserRow>(
-      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
       [googleSub]
     );
     return rows[0] ? mapD1User(rows[0]) : null;
@@ -297,20 +452,46 @@ export async function findUserByGoogleSub(googleSub: string): Promise<StoredUser
   return store.users.find((u) => u.googleSub === googleSub) ?? null;
 }
 
+export async function countAdminUsers(): Promise<number> {
+  const envAdmins = getAdminEmailsFromEnv();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{ email: string; role: string }>(
+      'SELECT email, role FROM users'
+    );
+    return rows.filter(
+      (r) => r.role === 'admin' || envAdmins.includes(r.email.trim().toLowerCase())
+    ).length;
+  }
+  const store = readLocalStore();
+  return store.users.filter(
+    (u) => u.role === 'admin' || envAdmins.includes(u.email.trim().toLowerCase())
+  ).length;
+}
+
+export async function canUserClaimFirstAdmin(): Promise<boolean> {
+  if (getAdminEmailsFromEnv().length > 0) return false;
+  const admins = await countAdminUsers();
+  return admins === 0;
+}
+
 export async function createEmailUser(input: {
   name: string;
   email: string;
   passwordHash: string;
 }): Promise<StoredUserRecord> {
   const now = new Date().toISOString();
+  const cleanEmail = input.email.trim().toLowerCase();
+  const autoAdmin = isEnvPinnedAdmin(cleanEmail);
   const record: StoredUserRecord = {
     id: `usr_${crypto.randomUUID()}`,
-    email: input.email.trim().toLowerCase(),
+    email: cleanEmail,
     name: input.name.trim(),
     avatarUrl: null,
     provider: 'email',
     googleSub: null,
     passwordHash: input.passwordHash,
+    role: autoAdmin ? 'admin' : 'user',
     createdAt: now,
     updatedAt: now,
   };
@@ -318,8 +499,8 @@ export async function createEmailUser(input: {
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     await executeD1Query(
-      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         record.id,
         record.email,
@@ -328,6 +509,7 @@ export async function createEmailUser(input: {
         record.provider,
         record.googleSub,
         record.passwordHash,
+        record.role,
         record.createdAt,
         record.updatedAt,
       ]
@@ -349,25 +531,36 @@ export async function upsertGoogleUser(input: {
 }): Promise<{ user: StoredUserRecord; isNew: boolean }> {
   const cleanEmail = input.email.trim().toLowerCase();
   const now = new Date().toISOString();
+  const envAdmin = isEnvPinnedAdmin(cleanEmail);
 
   const existingBySub = await findUserByGoogleSub(input.googleSub);
   const existingByEmail = existingBySub ?? (await findUserByEmail(cleanEmail));
 
   if (existingByEmail) {
+    const nextRole: UserRole =
+      envAdmin || existingByEmail.role === 'admin' ? 'admin' : 'user';
     const updated: StoredUserRecord = {
       ...existingByEmail,
       name: input.name.trim() || existingByEmail.name,
       avatarUrl: input.avatarUrl ?? existingByEmail.avatarUrl,
       googleSub: input.googleSub,
       provider: existingByEmail.provider === 'email' && existingByEmail.passwordHash ? 'email' : 'google',
+      role: nextRole,
       updatedAt: now,
     };
 
     if (isCloudflareD1Configured()) {
       await ensureD1Schema();
       await executeD1Query(
-        `UPDATE users SET name = ?, avatar_url = ?, google_sub = ?, updated_at = ? WHERE id = ?`,
-        [updated.name, updated.avatarUrl, updated.googleSub, updated.updatedAt, updated.id]
+        `UPDATE users SET name = ?, avatar_url = ?, google_sub = ?, role = ?, updated_at = ? WHERE id = ?`,
+        [
+          updated.name,
+          updated.avatarUrl,
+          updated.googleSub,
+          updated.role,
+          updated.updatedAt,
+          updated.id,
+        ]
       );
       return { user: updated, isNew: false };
     }
@@ -386,6 +579,7 @@ export async function upsertGoogleUser(input: {
     provider: 'google',
     googleSub: input.googleSub,
     passwordHash: null,
+    role: envAdmin ? 'admin' : 'user',
     createdAt: now,
     updatedAt: now,
   };
@@ -393,8 +587,8 @@ export async function upsertGoogleUser(input: {
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     await executeD1Query(
-      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         created.id,
         created.email,
@@ -403,6 +597,7 @@ export async function upsertGoogleUser(input: {
         created.provider,
         created.googleSub,
         created.passwordHash,
+        created.role,
         created.createdAt,
         created.updatedAt,
       ]
@@ -438,6 +633,123 @@ export async function updateUserName(
   store.users[idx] = { ...store.users[idx], name: cleanName, updatedAt: now };
   writeLocalStore(store);
   return store.users[idx];
+}
+
+export async function updateUserRole(
+  userId: string,
+  role: UserRole
+): Promise<StoredUserRecord | null> {
+  const now = new Date().toISOString();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query('UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [
+      role,
+      now,
+      userId,
+    ]);
+    return findUserById(userId);
+  }
+
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.id === userId);
+  if (idx < 0) return null;
+  store.users[idx] = { ...store.users[idx], role, updatedAt: now };
+  writeLocalStore(store);
+  return store.users[idx];
+}
+
+export async function listAllUsers(): Promise<
+  Array<PublicUserProfile & { isEnvPinnedAdmin: boolean }>
+> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1UserRow>(
+      'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users ORDER BY created_at ASC LIMIT 200'
+    );
+    return rows.map((row) => {
+      const mapped = mapD1User(row);
+      return {
+        ...toPublicUser(mapped),
+        isEnvPinnedAdmin: isEnvPinnedAdmin(mapped.email),
+      };
+    });
+  }
+  const store = readLocalStore();
+  return store.users.map((u) => ({
+    ...toPublicUser(u),
+    isEnvPinnedAdmin: isEnvPinnedAdmin(u.email),
+  }));
+}
+
+let cachedSiteSettings: SiteSettingsRecord | null = null;
+let cachedSiteSettingsAt = 0;
+const SITE_SETTINGS_CACHE_TTL_MS = 30_000;
+
+export async function getSiteSettings(): Promise<SiteSettingsRecord> {
+  if (
+    cachedSiteSettings &&
+    Date.now() - cachedSiteSettingsAt < SITE_SETTINGS_CACHE_TTL_MS
+  ) {
+    return cachedSiteSettings;
+  }
+
+  let loaded: SiteSettingsRecord = { ...DEFAULT_SITE_SETTINGS };
+
+  if (isCloudflareD1Configured()) {
+    try {
+      await ensureD1Schema();
+      const rows = await executeD1Query<{
+        settings_json: string;
+        updated_by: string | null;
+        updated_at: string;
+      }>(
+        'SELECT settings_json, updated_by, updated_at FROM site_settings WHERE id = ? LIMIT 1',
+        ['default']
+      );
+      if (rows[0]?.settings_json) {
+        const parsed = JSON.parse(rows[0].settings_json) as Partial<SiteSettingsRecord>;
+        loaded = {
+          ...DEFAULT_SITE_SETTINGS,
+          ...parsed,
+          updatedBy: rows[0].updated_by ?? parsed.updatedBy ?? null,
+          updatedAt: rows[0].updated_at ?? parsed.updatedAt ?? DEFAULT_SITE_SETTINGS.updatedAt,
+        };
+      }
+    } catch {
+      // Fall back cleanly to defaults if D1 settings haven't been initialized yet
+      return DEFAULT_SITE_SETTINGS;
+    }
+  } else {
+    const store = readLocalStore();
+    if (store.siteSettings) {
+      loaded = { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings };
+    }
+  }
+
+  cachedSiteSettings = loaded;
+  cachedSiteSettingsAt = Date.now();
+  return loaded;
+}
+
+export async function saveSiteSettings(
+  next: SiteSettingsRecord
+): Promise<SiteSettingsRecord> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      `INSERT OR REPLACE INTO site_settings (id, settings_json, updated_by, updated_at)
+       VALUES (?, ?, ?, ?)`,
+      ['default', JSON.stringify(next), next.updatedBy, next.updatedAt]
+    );
+  } else {
+    const store = readLocalStore();
+    store.siteSettings = next;
+    writeLocalStore(store);
+  }
+
+  cachedSiteSettings = next;
+  cachedSiteSettingsAt = Date.now();
+  return next;
 }
 
 interface D1NotificationRow {

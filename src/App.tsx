@@ -5,10 +5,13 @@ import {
   History,
   LayoutGrid,
   Layers,
+  Megaphone,
   ScanLine,
+  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
+import { AdminView } from './components/AdminView';
 import { BatchView } from './components/BatchView';
 import { DynamicRedirectModal } from './components/DynamicRedirectModal';
 import { GuideView } from './components/GuideView';
@@ -21,6 +24,7 @@ import { useAuth } from './hooks/useAuth';
 import { useBarcodeHistory } from './hooks/useBarcodeHistory';
 import { useDynamicLinks } from './hooks/useDynamicLinks';
 import { useNotifications } from './hooks/useNotifications';
+import { useSiteConfig } from './hooks/useSiteConfig';
 import type {
   AppNotification,
   AppView,
@@ -112,6 +116,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const auth = useAuth();
+  const { siteConfig, setSiteConfig } = useSiteConfig();
   const { items: historyItems, saveItem, removeItem, clearAll } = useBarcodeHistory(auth.user);
   const {
     notifications,
@@ -122,6 +127,37 @@ export default function App() {
     clearAll: clearNotifications,
     refreshNotifications,
   } = useNotifications(auth.user);
+
+  // Guard Admin view if session signs out or role changes
+  useEffect(() => {
+    if (activeView === 'admin' && !auth.loading && auth.user?.role !== 'admin') {
+      setActiveView('studio');
+    }
+  }, [activeView, auth.loading, auth.user]);
+
+  // Initialize AdSense slot push safely when banner slot is enabled
+  useEffect(() => {
+    if (
+      activeView === 'admin' ||
+      !siteConfig.adsenseSlotEnabled ||
+      !siteConfig.adsenseClientId ||
+      !siteConfig.adsenseBannerSlot
+    ) {
+      return;
+    }
+    try {
+      const w = window as unknown as { adsbygoogle?: unknown[] };
+      w.adsbygoogle = w.adsbygoogle || [];
+      w.adsbygoogle.push({});
+    } catch {
+      // Ignore ad-blocker or pre-init errors silently
+    }
+  }, [
+    activeView,
+    siteConfig.adsenseBannerSlot,
+    siteConfig.adsenseClientId,
+    siteConfig.adsenseSlotEnabled,
+  ]);
 
   const {
     links: dynamicLinks,
@@ -301,6 +337,15 @@ export default function App() {
         onOpenAccountModal={() => setAccountModalOpen(true)}
       />
 
+      {siteConfig.announcementEnabled && siteConfig.announcementText && (
+        <div className="border-b ui-divider bg-[var(--accent-soft)]/55">
+          <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-center gap-2 text-xs text-[var(--text-primary)]">
+            <Megaphone className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            <span className="font-medium text-center">{siteConfig.announcementText}</span>
+          </div>
+        </div>
+      )}
+
       <main className="flex-1" key={activeView}>
         {activeView === 'studio' && (
           <StudioView
@@ -361,11 +406,38 @@ export default function App() {
             onSelectSymbology={handleSelectSymbology}
           />
         )}
+
+        {activeView === 'admin' && auth.user?.role === 'admin' && (
+          <AdminView
+            currentUserEmail={auth.user.email}
+            storageMode={auth.storageMode}
+            onPublicConfigUpdated={setSiteConfig}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView !== 'admin' &&
+          siteConfig.adsenseSlotEnabled &&
+          siteConfig.adsenseClientId &&
+          siteConfig.adsenseBannerSlot && (
+            <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+              <div className="ui-well rounded-2xl p-3 text-center overflow-hidden">
+                <ins
+                  className="adsbygoogle block"
+                  style={{ display: 'block' }}
+                  data-ad-client={siteConfig.adsenseClientId}
+                  data-ad-slot={siteConfig.adsenseBannerSlot}
+                  data-ad-format="auto"
+                  data-full-width-responsive="true"
+                />
+              </div>
+            </div>
+          )}
       </main>
 
       <footer className="hidden md:block border-t ui-divider mt-10">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-          <span>GarisKode · Generator Barcode 1D & QR Code Statis/Dinamis</span>
+          <span>GarisKode · Generator Barcode 1D &amp; QR Code Statis/Dinamis</span>
           <span>
             {auth.storageMode === 'cloudflare-d1'
               ? 'Sinkronisasi Cloudflare D1 aktif · Ekspor PNG, SVG, ZIP & PDF A4'
@@ -377,9 +449,14 @@ export default function App() {
       {/* Ergonomic Mobile Bottom Tab Bar with safe-area padding */}
       <nav
         aria-label="Navigasi bawah mobile"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 ui-header border-t border-b-0 pt-1.5 pb-safe px-1 grid grid-cols-5 items-center"
+        className={`md:hidden fixed bottom-0 inset-x-0 z-30 ui-header border-t border-b-0 pt-1.5 pb-safe px-1 grid ${
+          auth.user?.role === 'admin' ? 'grid-cols-6' : 'grid-cols-5'
+        } items-center`}
       >
-        {MOBILE_NAV.map(({ id, label, Icon }) => {
+        {(auth.user?.role === 'admin'
+          ? [...MOBILE_NAV, { id: 'admin' as AppView, label: 'Admin', Icon: ShieldCheck }]
+          : MOBILE_NAV
+        ).map(({ id, label, Icon }) => {
           const isActive = activeView === id;
           return (
             <button
@@ -410,12 +487,15 @@ export default function App() {
         open={accountModalOpen}
         onClose={() => setAccountModalOpen(false)}
         user={auth.user}
+        canClaimAdmin={auth.canClaimAdmin}
         storageMode={auth.storageMode}
         googleOAuthConfigured={auth.googleOAuthConfigured}
         googlePending={auth.googlePending}
         onLoginEmail={auth.loginWithEmail}
         onRegisterEmail={auth.registerWithEmail}
         onStartGoogleLogin={handleStartGoogleLogin}
+        onClaimAdmin={auth.claimAdminAccess}
+        onOpenAdminPanel={() => setActiveView('admin')}
         onUpdateProfileName={auth.updateProfileName}
         onLogout={auth.logout}
         onNotify={notify}

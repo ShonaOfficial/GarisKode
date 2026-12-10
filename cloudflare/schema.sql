@@ -9,7 +9,15 @@ CREATE TABLE IF NOT EXISTS users (
   provider TEXT NOT NULL DEFAULT 'email',
   google_sub TEXT UNIQUE,
   password_hash TEXT,
+  role TEXT NOT NULL DEFAULT 'user',
   created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS site_settings (
+  id TEXT PRIMARY KEY,
+  settings_json TEXT NOT NULL,
+  updated_by TEXT,
   updated_at TEXT NOT NULL
 );
 

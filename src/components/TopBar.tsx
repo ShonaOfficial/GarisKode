@@ -5,6 +5,7 @@ import {
   Layers,
   Moon,
   ScanBarcode,
+  ShieldCheck,
   Sparkles,
   User,
 } from 'lucide-react';
@@ -142,7 +143,10 @@ export function TopBar({
           aria-label="Navigasi utama"
           className="hidden md:flex items-center gap-1 p-1 rounded-2xl ui-well"
         >
-          {NAV_ITEMS.map((item) => {
+          {(user?.role === 'admin'
+            ? [...NAV_ITEMS, { id: 'admin' as AppView, label: 'Admin' }]
+            : NAV_ITEMS
+          ).map((item) => {
             const isActive = activeView === item.id;
             return (
               <button
@@ -157,6 +161,9 @@ export function TopBar({
               >
                 {item.id === 'studio' && isActive && (
                   <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                {item.id === 'admin' && (
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 )}
                 <span>{item.label}</span>
                 {item.id === 'history' && historyCount > 0 && (

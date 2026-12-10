@@ -7,6 +7,7 @@ import {
   LogOut,
   Mail,
   Server,
+  ShieldCheck,
   User,
   X,
 } from 'lucide-react';
@@ -16,6 +17,7 @@ interface AccountModalProps {
   open: boolean;
   onClose: () => void;
   user: AuthUser | null;
+  canClaimAdmin: boolean;
   storageMode: StorageMode;
   googleOAuthConfigured: boolean;
   googlePending: boolean;
@@ -26,6 +28,8 @@ interface AccountModalProps {
     password: string;
   }) => Promise<AuthUser>;
   onStartGoogleLogin: () => void;
+  onClaimAdmin: () => Promise<AuthUser>;
+  onOpenAdminPanel: () => void;
   onUpdateProfileName: (name: string) => Promise<AuthUser>;
   onLogout: () => Promise<void>;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
@@ -35,12 +39,15 @@ export function AccountModal({
   open,
   onClose,
   user,
+  canClaimAdmin,
   storageMode,
   googleOAuthConfigured,
   googlePending,
   onLoginEmail,
   onRegisterEmail,
   onStartGoogleLogin,
+  onClaimAdmin,
+  onOpenAdminPanel,
   onUpdateProfileName,
   onLogout,
   onNotify,
@@ -51,6 +58,7 @@ export function AccountModal({
   const [passwordDraft, setPasswordDraft] = useState('');
   const [confirmPasswordDraft, setConfirmPasswordDraft] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [claimingAdmin, setClaimingAdmin] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showGoogleSetupHint, setShowGoogleSetupHint] = useState(false);
   const [copiedCallback, setCopiedCallback] = useState(false);
@@ -235,10 +243,73 @@ export function AccountModal({
                 </div>
                 <div className="text-xs text-[var(--text-muted)] truncate">{user.email}</div>
                 <div className="mt-1 text-[11px] font-medium text-[var(--accent-readable)]">
-                  Metode: {user.provider === 'google' ? 'Google OAuth' : 'Email & Kata Sandi'}
+                  <span>{user.provider === 'google' ? 'Google OAuth' : 'Email & Kata Sandi'}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>Peran: {user.role === 'admin' ? 'Admin Website' : 'Pengguna'}</span>
                 </div>
               </div>
             </div>
+
+            {user.role === 'admin' && (
+              <div className="ui-well rounded-2xl p-3.5 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                    <span>Panel Pengaturan Admin</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    Atur Google AdSense, Search Console, Analytics &amp; SEO domain.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenAdminPanel();
+                  }}
+                  className="btn btn-sm h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-primary shrink-0"
+                >
+                  Buka Admin
+                </button>
+              </div>
+            )}
+
+            {user.role !== 'admin' && canClaimAdmin && (
+              <div className="ui-well rounded-2xl p-3.5 space-y-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                    <span>Jadikan Akun Ini Admin Website</span>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-1 leading-relaxed">
+                    Belum ada Admin terdaftar. Klaim hak Admin sekarang untuk mengatur AdSense, Google Search Console, dan SEO situs Anda.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={claimingAdmin}
+                  onClick={async () => {
+                    setClaimingAdmin(true);
+                    setErrorMsg(null);
+                    try {
+                      await onClaimAdmin();
+                      onNotify('Akses Admin berhasil diaktifkan pada akun ini.', 'success');
+                      onClose();
+                      onOpenAdminPanel();
+                    } catch (err) {
+                      setErrorMsg(
+                        err instanceof Error ? err.message : 'Gagal mengklaim akses Admin.'
+                      );
+                    } finally {
+                      setClaimingAdmin(false);
+                    }
+                  }}
+                  className="w-full btn btn-sm h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-primary"
+                >
+                  {claimingAdmin ? 'Mengaktifkan...' : 'Klaim Hak Admin Utama'}
+                </button>
+              </div>
+            )}
 
             {errorMsg && (
               <div
