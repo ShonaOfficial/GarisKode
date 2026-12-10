@@ -1,0 +1,147 @@
+export type BarcodeFormat =
+  | 'CODE128'
+  | 'EAN13'
+  | 'EAN8'
+  | 'UPC'
+  | 'CODE39'
+  | 'ITF14'
+  | 'MSI'
+  | 'pharmacode'
+  | 'codabar'
+  | 'QRCODE';
+
+export type TextAlign = 'left' | 'center' | 'right';
+export type TextPosition = 'bottom' | 'top';
+export type BarcodeFontFamily = 'JetBrains Mono' | 'DM Sans' | 'Plus Jakarta Sans' | 'monospace';
+export type PngScale = 1 | 2 | 4;
+export type AppView = 'studio' | 'scanner' | 'batch' | 'history' | 'guide';
+export type UiTheme = 'dark-neon' | 'glass' | 'neumorph';
+export type QrErrorCorrection = 'L' | 'M' | 'Q' | 'H';
+export type QrModuleStyle = 'square' | 'rounded' | 'dots';
+export type QrEyeStyle = 'square' | 'rounded' | 'circle' | 'leaf' | 'frame-dot';
+export type QrVersionOption = 'auto' | number;
+export type QrMaskPatternOption = 'auto' | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type QrMode = 'static' | 'dynamic';
+export type GradientType = 'linear-h' | 'linear-v' | 'linear-diag' | 'radial';
+export type QrLogoPreset =
+  | 'none'
+  | 'custom'
+  | 'whatsapp'
+  | 'instagram'
+  | 'wifi'
+  | 'location'
+  | 'store'
+  | 'link'
+  | 'pay';
+export type FrameMode = 'none' | 'scan-bottom' | 'scan-top' | 'badge-card' | 'product-label';
+
+export interface BarcodeConfig {
+  value: string;
+  format: BarcodeFormat;
+  lineColor: string;
+  background: string;
+  transparentBg: boolean;
+  textColor: string;
+  syncTextColor: boolean;
+  // Gradient styling
+  useGradient: boolean;
+  gradientColor2: string;
+  gradientType: GradientType;
+  // 1D Barcode dimensions & typography
+  width: number;
+  height: number;
+  margin: number;
+  displayValue: boolean;
+  text: string;
+  fontSize: number;
+  textMargin: number;
+  textAlign: TextAlign;
+  textPosition: TextPosition;
+  fontFamily: BarcodeFontFamily;
+  fontBold: boolean;
+  // QR Code options
+  qrSize: number;
+  qrErrorCorrection: QrErrorCorrection;
+  qrModuleStyle: QrModuleStyle;
+  qrEyeStyle: QrEyeStyle;
+  qrEyeColor: string;
+  syncQrEyeColor: boolean;
+  qrVersion: QrVersionOption;
+  qrMaskPattern: QrMaskPatternOption;
+  // Static vs Dynamic QR
+  qrMode: QrMode;
+  dynamicSlug: string;
+  dynamicBaseUrl: string;
+  // QR Center Logo / Icon
+  qrLogoPreset: QrLogoPreset;
+  qrLogoDataUrl: string | null;
+  qrLogoSize: number; // percentage of QR width (16..28)
+  qrLogoShape: 'rounded' | 'circle';
+  // CTA Scan Frame & Product Label Designer
+  frameMode: FrameMode;
+  frameText: string;
+  frameColor: string;
+  syncFrameColor: boolean;
+  productName: string;
+  productPrice: string;
+  productMeta: string;
+}
+
+export interface DynamicQrLink {
+  id: string;
+  slug: string;
+  title: string;
+  targetUrl: string;
+  note: string;
+  active: boolean;
+  scanCount: number;
+  createdAt: string;
+  updatedAt: string;
+  lastScannedAt: string | null;
+}
+
+export interface SavedBarcodeItem {
+  id: string;
+  label: string;
+  createdAt: string;
+  config: BarcodeConfig;
+}
+
+export interface SymbologyInfo {
+  id: BarcodeFormat;
+  name: string;
+  shortDesc: string;
+  allowedChars: string;
+  lengthRule: string;
+  sampleValue: string;
+  industry: string;
+  generateRandom: () => string;
+}
+
+export interface ColorPalettePreset {
+  id: string;
+  name: string;
+  lineColor: string;
+  background: string;
+  transparentBg: boolean;
+  textColor: string;
+  syncTextColor: boolean;
+}
+
+export interface GradientPreset {
+  id: string;
+  name: string;
+  color1: string;
+  color2: string;
+  type: GradientType;
+}
+
+export interface ContrastAnalysis {
+  ratio: number;
+  barLuminance: number;
+  bgLuminance: number;
+  isInverted: boolean;
+  level: 'optimal' | 'caution' | 'poor';
+  label: string;
+  hint: string;
+}

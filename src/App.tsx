@@ -1,0 +1,345 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  BookOpen,
+  CheckCircle2,
+  History,
+  LayoutGrid,
+  Layers,
+  ScanLine,
+  XCircle,
+} from 'lucide-react';
+import { BatchView } from './components/BatchView';
+import { DynamicRedirectModal } from './components/DynamicRedirectModal';
+import { GuideView } from './components/GuideView';
+import { HistoryView } from './components/HistoryView';
+import { ScannerView } from './components/ScannerView';
+import { StudioView } from './components/StudioView';
+import { TopBar } from './components/TopBar';
+import { DEFAULT_BARCODE_CONFIG } from './data/barcodePresets';
+import { useBarcodeHistory } from './hooks/useBarcodeHistory';
+import { useDynamicLinks } from './hooks/useDynamicLinks';
+import type {
+  AppView,
+  BarcodeConfig,
+  BarcodeFormat,
+  DynamicQrLink,
+  PngScale,
+  UiTheme,
+} from './types/barcode';
+import type { RenderResult } from './utils/barcodeEngine';
+
+interface ToastState {
+  id: number;
+  message: string;
+  tone: 'success' | 'error';
+}
+
+const THEME_STORAGE_KEY = 'gariskode_ui_theme_v2';
+
+function loadSavedTheme(): UiTheme {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark-neon' || saved === 'glass' || saved === 'neumorph') {
+      return saved;
+    }
+  } catch {
+    // Fallback cleanly
+  }
+  return 'neumorph';
+}
+
+const MOBILE_NAV: { id: AppView; label: string; Icon: typeof LayoutGrid }[] = [
+  { id: 'studio', label: 'Studio', Icon: LayoutGrid },
+  { id: 'scanner', label: 'Pindai', Icon: ScanLine },
+  { id: 'batch', label: 'Batch', Icon: Layers },
+  { id: 'history', label: 'Riwayat', Icon: History },
+  { id: 'guide', label: 'Panduan', Icon: BookOpen },
+];
+
+export default function App() {
+  const [activeView, setActiveView] = useState<AppView>('studio');
+  const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadSavedTheme());
+  const [config, setConfig] = useState<BarcodeConfig>(DEFAULT_BARCODE_CONFIG);
+  const [pngScale, setPngScale] = useState<PngScale>(2);
+  const [autoTestScanner, setAutoTestScanner] = useState(false);
+  const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
+  const [, setRenderState] = useState<RenderResult>({
+    valid: true,
+    error: null,
+    width: 0,
+    height: 0,
+  });
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const { items: historyItems, saveItem, removeItem, clearAll } = useBarcodeHistory();
+  const {
+    links: dynamicLinks,
+    getBySlug: getDynamicLinkBySlug,
+    upsertLink: saveDynamicLink,
+    toggleActive: toggleDynamicActive,
+    recordScanBySlug: recordDynamicScan,
+    removeLink: removeDynamicLink,
+  } = useDynamicLinks();
+
+  // Detect live ?d=<slug> Dynamic QR redirect visits on load
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const slug = params.get('d');
+      if (slug && slug.trim()) {
+        recordDynamicScan(slug.trim());
+        setResolvedDynamicSlug(slug.trim());
+      }
+    } catch {
+      // Ignore invalid URL search
+    }
+  }, [recordDynamicScan]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-ui-theme', uiTheme);
+    root.setAttribute('data-theme', uiTheme === 'dark-neon' ? 'dark' : 'light');
+    if (uiTheme === 'dark-neon') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, uiTheme);
+    } catch {
+      // Ignore storage error
+    }
+  }, [uiTheme]);
+
+  const notify = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
+    setToast({ id: Date.now(), message, tone });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(null), 2800);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const handleLoadInStudio = useCallback(
+    (savedConfig: BarcodeConfig) => {
+      setConfig({ ...DEFAULT_BARCODE_CONFIG, ...savedConfig });
+      setActiveView('studio');
+      notify('Desain dimuat ke Studio.', 'success');
+    },
+    [notify]
+  );
+
+  const handleSelectSymbology = useCallback(
+    (format: BarcodeFormat, sampleValue: string) => {
+      setConfig((prev) => ({ ...prev, format, value: sampleValue }));
+      setActiveView('studio');
+      notify(`Beralih ke simbologi ${format}.`, 'success');
+    },
+    [notify]
+  );
+
+  const handleOpenBatchItemInStudio = useCallback((value: string) => {
+    setConfig((prev) => ({ ...prev, value }));
+    setActiveView('studio');
+  }, []);
+
+  const handleTestDynamicScan = useCallback(
+    (slug: string) => {
+      recordDynamicScan(slug);
+      setResolvedDynamicSlug(slug);
+    },
+    [recordDynamicScan]
+  );
+
+  const handleEditDynamicInStudio = useCallback(
+    (link: DynamicQrLink) => {
+      setConfig((prev) => ({
+        ...prev,
+        format: 'QRCODE',
+        qrMode: 'dynamic',
+        dynamicSlug: link.slug,
+      }));
+      setResolvedDynamicSlug(null);
+      setActiveView('studio');
+      notify(`Mengelola QR Dinamis /${link.slug} di Studio.`, 'success');
+    },
+    [notify]
+  );
+
+  const handleApplyClonedConfig = useCallback(
+    (clonedConfig: BarcodeConfig) => {
+      setConfig({ ...DEFAULT_BARCODE_CONFIG, ...clonedConfig });
+      setActiveView('studio');
+      notify('Hasil kloning 100% dimuat sama persis ke Studio.', 'success');
+    },
+    [notify]
+  );
+
+  const handleUseScannedInStudio = useCallback(
+    (value: string, format: BarcodeFormat) => {
+      setConfig((prev) => ({
+        ...prev,
+        format,
+        qrMode: 'static',
+        value,
+      }));
+      setActiveView('studio');
+      notify('Hasil pindai dimuat ke Studio.', 'success');
+    },
+    [notify]
+  );
+
+  const handleOpenScannerTest = useCallback(() => {
+    setAutoTestScanner(true);
+    setActiveView('scanner');
+  }, []);
+
+  const activeResolvedLink = resolvedDynamicSlug
+    ? getDynamicLinkBySlug(resolvedDynamicSlug) ?? null
+    : null;
+
+  return (
+    <div className="min-h-screen flex flex-col text-[var(--text-primary)]">
+      <TopBar
+        activeView={activeView}
+        onChangeView={setActiveView}
+        uiTheme={uiTheme}
+        onChangeTheme={setUiTheme}
+        historyCount={historyItems.length}
+      />
+
+      <main className="flex-1" key={activeView}>
+        {activeView === 'studio' && (
+          <StudioView
+            config={config}
+            onChangeConfig={setConfig}
+            pngScale={pngScale}
+            onChangePngScale={setPngScale}
+            onRenderStateChange={setRenderState}
+            onSaveToHistory={saveItem}
+            dynamicLinks={dynamicLinks}
+            onSaveDynamicLink={saveDynamicLink}
+            onToggleDynamicActive={toggleDynamicActive}
+            onRemoveDynamicLink={removeDynamicLink}
+            onTestDynamicScan={handleTestDynamicScan}
+            onOpenScannerTest={handleOpenScannerTest}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'scanner' && (
+          <ScannerView
+            studioConfig={config}
+            autoTestStudio={autoTestScanner}
+            onConsumeAutoTest={() => setAutoTestScanner(false)}
+            onApplyClonedConfig={handleApplyClonedConfig}
+            onUseScannedInStudio={handleUseScannedInStudio}
+            onOpenDynamicSlug={handleTestDynamicScan}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'batch' && (
+          <BatchView
+            baseConfig={config}
+            pngScale={pngScale}
+            onEditStyleInStudio={() => setActiveView('studio')}
+            onOpenItemInStudio={handleOpenBatchItemInStudio}
+            onOpenConfigInStudio={handleLoadInStudio}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'history' && (
+          <HistoryView
+            items={historyItems}
+            pngScale={pngScale}
+            onLoadInStudio={handleLoadInStudio}
+            onRemoveItem={removeItem}
+            onClearAll={clearAll}
+            onGoToStudio={() => setActiveView('studio')}
+            onNotify={notify}
+          />
+        )}
+
+        {activeView === 'guide' && (
+          <GuideView
+            activeFormat={config.format}
+            onSelectSymbology={handleSelectSymbology}
+          />
+        )}
+      </main>
+
+      <footer className="hidden md:block border-t ui-divider mt-10">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+          <span>GarisKode · Generator Barcode 1D & QR Code Statis/Dinamis</span>
+          <span>Pemrosesan 100% lokal di browser · Ekspor PNG, SVG, ZIP & PDF A4</span>
+        </div>
+      </footer>
+
+      {/* Ergonomic Mobile Bottom Tab Bar with safe-area padding */}
+      <nav
+        aria-label="Navigasi bawah mobile"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 ui-header border-t border-b-0 pt-1.5 pb-safe px-1 grid grid-cols-5 items-center"
+      >
+        {MOBILE_NAV.map(({ id, label, Icon }) => {
+          const isActive = activeView === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveView(id)}
+              className={`relative flex flex-col items-center justify-center gap-1 min-h-[48px] rounded-xl text-[10px] font-medium transition-colors cursor-pointer px-0.5 ${
+                isActive
+                  ? 'text-[var(--accent)] font-semibold'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-0 w-6 h-[2.5px] rounded-full bg-[var(--accent)]"
+                />
+              )}
+              <Icon className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />
+              <span className="leading-none truncate max-w-full">{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Dynamic QR Redirect / Live Resolver Modal */}
+      {resolvedDynamicSlug && (
+        <DynamicRedirectModal
+          slug={resolvedDynamicSlug}
+          link={activeResolvedLink}
+          onClose={() => {
+            setResolvedDynamicSlug(null);
+            if (window.location.search.includes('d=')) {
+              window.history.replaceState({}, '', window.location.pathname);
+            }
+          }}
+          onEditInStudio={handleEditDynamicInStudio}
+        />
+      )}
+
+      {/* Accessible Non-Blocking Feedback Toast */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{ backgroundColor: 'var(--toast-bg)', color: 'var(--toast-text)' }}
+          className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 flex items-center gap-2.5 px-4 py-3 text-sm font-medium rounded-xl shadow-xl border border-white/10 sm:max-w-sm animate-fade-in"
+        >
+          {toast.tone === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+          ) : (
+            <XCircle className="w-4 h-4 text-red-400 shrink-0" aria-hidden="true" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
+    </div>
+  );
+}

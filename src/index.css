@@ -1,0 +1,559 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@plugin "daisyui";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ============================================================================
+   THREE CURATED UI DESIGN SYSTEMS
+   1. neumorph  : Luminous Cool-White Neumorphism & Frosted Soft-Bevel (Default)
+   2. glass     : Pastel Glassmorphism + Frosted Backdrop Blur
+   3. dark-neon : Modern Dark Mode + Neon Purple Accent + Soft Drop Shadow
+   ============================================================================ */
+
+:root,
+[data-ui-theme="neumorph"] {
+  color-scheme: light;
+  --app-bg: #EEF3F9;
+  --app-bg-image:
+    radial-gradient(960px 560px at 50% -12%, rgba(255, 255, 255, 0.92), transparent 65%),
+    radial-gradient(640px 440px at 88% 18%, rgba(199, 210, 254, 0.28), transparent 60%);
+  --header-bg: rgba(244, 247, 252, 0.88);
+  --panel-bg: rgba(255, 255, 255, 0.88);
+  --panel-bg-subtle: rgba(241, 245, 251, 0.78);
+  --panel-backdrop: blur(18px);
+  --panel-border: rgba(255, 255, 255, 0.92);
+  --panel-shadow:
+    10px 14px 30px -12px rgba(148, 163, 184, 0.42),
+    -6px -6px 18px rgba(255, 255, 255, 0.95),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
+  --well-bg: #E5ECF5;
+  --well-border: rgba(203, 213, 225, 0.55);
+  --well-shadow: inset 2px 3px 6px rgba(148, 163, 184, 0.28), inset -2px -2px 5px rgba(255, 255, 255, 0.85);
+  --active-seg-bg: #FFFFFF;
+  --active-seg-shadow: 0 4px 12px -2px rgba(100, 116, 139, 0.22), 0 1px 2px rgba(15, 23, 42, 0.06);
+  --mode-active-bg: linear-gradient(180deg, #1A243B 0%, #0F172A 100%);
+  --mode-active-text: #FFFFFF;
+  --mode-active-shadow: 0 8px 20px -6px rgba(15, 23, 42, 0.45);
+  --input-bg: #F8FAFD;
+  --input-border: rgba(203, 213, 225, 0.8);
+  --input-shadow: inset 0 1px 2px rgba(148, 163, 184, 0.14);
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #64748B;
+  --accent: #6D5DF6;
+  --accent-end: #7C3AED;
+  --accent-hover: #5B47F0;
+  --accent-text: #FFFFFF;
+  --accent-soft: rgba(109, 93, 246, 0.12);
+  --accent-shadow: 0 10px 24px -6px rgba(109, 93, 246, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --divider: rgba(203, 213, 225, 0.65);
+  --stage-bg: #F7F9FC;
+  --stage-dot: rgba(148, 163, 184, 0.36);
+  --ruler-line: rgba(148, 163, 184, 0.45);
+  --btn-sec-bg: #FFFFFF;
+  --btn-sec-hover: #F8FAFC;
+  --btn-sec-border: rgba(203, 213, 225, 0.85);
+  --toast-bg: #0F172A;
+  --toast-text: #F8FAFC;
+}
+
+[data-ui-theme="glass"] {
+  color-scheme: light;
+  --app-bg: #F3ECFA;
+  --app-bg-image:
+    radial-gradient(820px 560px at 8% 0%, rgba(216, 180, 254, 0.58), transparent 62%),
+    radial-gradient(760px 520px at 92% 6%, rgba(251, 207, 232, 0.58), transparent 60%),
+    radial-gradient(780px 540px at 52% 96%, rgba(186, 230, 253, 0.58), transparent 64%);
+  --header-bg: rgba(255, 255, 255, 0.64);
+  --panel-bg: rgba(255, 255, 255, 0.68);
+  --panel-bg-subtle: rgba(255, 255, 255, 0.48);
+  --panel-backdrop: blur(22px) saturate(145%);
+  --panel-border: rgba(255, 255, 255, 0.82);
+  --panel-shadow: 0 20px 44px -20px rgba(109, 40, 217, 0.18), 0 6px 18px -8px rgba(15, 23, 42, 0.08);
+  --well-bg: rgba(255, 255, 255, 0.52);
+  --well-border: rgba(255, 255, 255, 0.78);
+  --well-shadow: inset 0 1px 2px rgba(109, 40, 217, 0.08);
+  --active-seg-bg: rgba(255, 255, 255, 0.96);
+  --active-seg-shadow: 0 4px 14px -4px rgba(109, 40, 217, 0.18);
+  --mode-active-bg: linear-gradient(135deg, #2E1065 0%, #4C1D95 100%);
+  --mode-active-text: #FFFFFF;
+  --mode-active-shadow: 0 8px 20px -6px rgba(76, 29, 149, 0.45);
+  --input-bg: rgba(255, 255, 255, 0.78);
+  --input-border: rgba(167, 139, 250, 0.36);
+  --input-shadow: none;
+  --text-primary: #1E1B4B;
+  --text-secondary: #3F3D56;
+  --text-muted: #646182;
+  --accent: #7C3AED;
+  --accent-end: #9333EA;
+  --accent-hover: #6D28D9;
+  --accent-text: #FFFFFF;
+  --accent-soft: rgba(124, 58, 237, 0.12);
+  --accent-shadow: 0 10px 24px -6px rgba(124, 58, 237, 0.45);
+  --divider: rgba(139, 92, 246, 0.16);
+  --stage-bg: rgba(255, 255, 255, 0.5);
+  --stage-dot: rgba(124, 58, 237, 0.22);
+  --ruler-line: rgba(124, 58, 237, 0.28);
+  --btn-sec-bg: rgba(255, 255, 255, 0.8);
+  --btn-sec-hover: rgba(255, 255, 255, 0.98);
+  --btn-sec-border: rgba(167, 139, 250, 0.34);
+  --toast-bg: rgba(30, 27, 75, 0.94);
+  --toast-text: #FFFFFF;
+}
+
+[data-ui-theme="dark-neon"] {
+  color-scheme: dark;
+  --app-bg: #0A0E1A;
+  --app-bg-image:
+    radial-gradient(900px 520px at 14% -8%, rgba(168, 85, 247, 0.18), transparent 60%),
+    radial-gradient(760px 480px at 88% 8%, rgba(124, 58, 237, 0.14), transparent 62%);
+  --header-bg: rgba(13, 18, 32, 0.86);
+  --panel-bg: #131B2E;
+  --panel-bg-subtle: rgba(19, 27, 46, 0.72);
+  --panel-backdrop: blur(14px);
+  --panel-border: rgba(148, 163, 184, 0.15);
+  --panel-shadow: 0 20px 48px -20px rgba(0, 0, 0, 0.75), 0 10px 30px -18px rgba(168, 85, 247, 0.3);
+  --well-bg: #0D1323;
+  --well-border: rgba(148, 163, 184, 0.14);
+  --well-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+  --active-seg-bg: #1E2942;
+  --active-seg-shadow: 0 4px 14px -4px rgba(168, 85, 247, 0.38);
+  --mode-active-bg: linear-gradient(135deg, #9333EA 0%, #6D28D9 100%);
+  --mode-active-text: #FFFFFF;
+  --mode-active-shadow: 0 10px 26px -8px rgba(168, 85, 247, 0.65);
+  --input-bg: #0D1323;
+  --input-border: rgba(148, 163, 184, 0.22);
+  --input-shadow: none;
+  --text-primary: #F8FAFC;
+  --text-secondary: #CBD5E1;
+  --text-muted: #94A3B8;
+  --accent: #A855F7;
+  --accent-end: #7C3AED;
+  --accent-hover: #9333EA;
+  --accent-text: #FFFFFF;
+  --accent-soft: rgba(168, 85, 247, 0.16);
+  --accent-shadow: 0 10px 26px -8px rgba(168, 85, 247, 0.62);
+  --divider: rgba(148, 163, 184, 0.15);
+  --stage-bg: #0D1322;
+  --stage-dot: rgba(148, 163, 184, 0.18);
+  --ruler-line: rgba(148, 163, 184, 0.24);
+  --btn-sec-bg: rgba(30, 41, 66, 0.85);
+  --btn-sec-hover: #253352;
+  --btn-sec-border: rgba(148, 163, 184, 0.22);
+  --toast-bg: #1B243B;
+  --toast-text: #F8FAFC;
+}
+
+@layer base {
+  html, body {
+    overflow-x: clip;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--app-bg);
+    background-image: var(--app-bg-image);
+    background-attachment: fixed;
+    color: var(--text-primary);
+    transition: background-color 240ms ease, color 200ms ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+/* ============================================================================
+   SEMANTIC SURFACES, DRAFTING RULERS & DAISYUI-ENHANCED CONTROLS
+   ============================================================================ */
+
+.ui-header {
+  background: var(--header-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--divider);
+  transition: background-color 220ms ease, border-color 220ms ease;
+}
+
+.ui-panel {
+  background: var(--panel-bg);
+  backdrop-filter: var(--panel-backdrop);
+  -webkit-backdrop-filter: var(--panel-backdrop);
+  border: 1px solid var(--panel-border);
+  box-shadow: var(--panel-shadow);
+  transition: background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.ui-panel-subtle {
+  background: var(--panel-bg-subtle);
+  border-color: var(--divider);
+}
+
+.ui-well {
+  background: var(--well-bg);
+  border: 1px solid var(--well-border);
+  box-shadow: var(--well-shadow);
+}
+
+.ui-seg-active {
+  background: var(--active-seg-bg);
+  color: var(--text-primary);
+  box-shadow: var(--active-seg-shadow);
+}
+
+.ui-mode-active {
+  background: var(--mode-active-bg);
+  color: var(--mode-active-text);
+  box-shadow: var(--mode-active-shadow);
+}
+
+.ui-input {
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  box-shadow: var(--input-shadow);
+  color: var(--text-primary);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.ui-input::placeholder {
+  color: var(--text-muted);
+}
+
+.ui-input:focus,
+.ui-input:focus-within {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.ui-divider {
+  border-color: var(--divider);
+}
+
+/* Interactive buttons with smooth CSS hover transitions (DaisyUI + Theme Bridge) */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease,
+    filter 180ms ease;
+}
+
+.ui-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.ui-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.985);
+}
+
+.ui-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-btn-primary {
+  background: linear-gradient(135deg, var(--accent) 0%, var(--accent-end) 100%);
+  color: var(--accent-text);
+  border: 1px solid transparent;
+  box-shadow: var(--accent-shadow);
+}
+
+.ui-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: 0 14px 30px -8px var(--accent);
+}
+
+.ui-btn-secondary {
+  background: var(--btn-sec-bg);
+  color: var(--text-primary);
+  border: 1px solid var(--btn-sec-border);
+  box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.08);
+}
+
+.ui-btn-secondary:hover:not(:disabled) {
+  background: var(--btn-sec-hover);
+  border-color: var(--accent);
+}
+
+.ui-btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+}
+
+.ui-btn-ghost:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+/* Precision drafting rulers along top & left of the barcode preview stage */
+.ruler-top {
+  background-image:
+    repeating-linear-gradient(
+      to right,
+      var(--ruler-line) 0,
+      var(--ruler-line) 1px,
+      transparent 1px,
+      transparent 10px
+    ),
+    repeating-linear-gradient(
+      to right,
+      var(--ruler-line) 0,
+      var(--ruler-line) 1px,
+      transparent 1px,
+      transparent 50px
+    );
+  background-size: 100% 7px, 100% 13px;
+  background-position: bottom left, bottom left;
+  background-repeat: no-repeat;
+  border-bottom: 1px solid var(--ruler-line);
+}
+
+.ruler-left {
+  background-image:
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-line) 0,
+      var(--ruler-line) 1px,
+      transparent 1px,
+      transparent 10px
+    ),
+    repeating-linear-gradient(
+      to bottom,
+      var(--ruler-line) 0,
+      var(--ruler-line) 1px,
+      transparent 1px,
+      transparent 50px
+    );
+  background-size: 7px 100%, 13px 100%;
+  background-position: top right, top right;
+  background-repeat: no-repeat;
+  border-right: 1px solid var(--ruler-line);
+}
+
+/* Precision checkerboard for transparent barcode inspection */
+.stage-checkerboard {
+  background-color: #FFFFFF;
+  background-image:
+    linear-gradient(45deg, #E2E8F0 25%, transparent 25%),
+    linear-gradient(-45deg, #E2E8F0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #E2E8F0 75%),
+    linear-gradient(-45deg, transparent 75%, #E2E8F0 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Theme-aware dot grid for opaque preview canvas */
+.stage-dotgrid {
+  background-color: var(--stage-bg);
+  background-image: radial-gradient(var(--stage-dot) 1.2px, transparent 1.2px);
+  background-size: 18px 18px;
+}
+
+/* Smooth fade-in entrance animations (compositor-only opacity + transform) */
+@keyframes fadeInUp {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeInUp 340ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-fade-in-delay-1 {
+  animation: fadeInUp 380ms cubic-bezier(0.16, 1, 0.3, 1) 50ms both;
+}
+
+.animate-fade-in-delay-2 {
+  animation: fadeInUp 420ms cubic-bezier(0.16, 1, 0.3, 1) 100ms both;
+}
+
+/* Clean custom range inputs styled with active theme accent */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--divider);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 17px;
+  height: 17px;
+  margin-top: -6px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--divider);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 17px;
+  height: 17px;
+  border-radius: 9999px;
+  background: var(--accent);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+/* ============================================================================
+   ANIMATED OPTICAL SCANNER BEAM & VIEWFINDER RETICLE (Compositor-Only)
+   ============================================================================ */
+@keyframes scannerLaserSweep {
+  0% {
+    transform: translateY(4%);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translateY(96%);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(4%);
+    opacity: 0.92;
+  }
+}
+
+@keyframes scannerReticleBreath {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: scale(1.022);
+    opacity: 1;
+  }
+}
+
+@keyframes scannerLockFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  30% {
+    opacity: 1;
+    transform: scale(1.01);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+.scanner-laser-track {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.scanner-laser-sweep {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100%;
+  animation: scannerLaserSweep 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform, opacity;
+}
+
+.scanner-laser-sweep-fast {
+  animation-duration: 1.25s;
+}
+
+.scanner-laser-line {
+  width: 100%;
+  height: 2.5px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--accent) 18%,
+    #ffffff 50%,
+    var(--accent) 82%,
+    transparent 100%
+  );
+  box-shadow:
+    0 0 12px var(--accent),
+    0 0 24px var(--accent);
+}
+
+.scanner-laser-glow {
+  width: 100%;
+  height: 36px;
+  margin-top: -18px;
+  background: radial-gradient(
+    ellipse 70% 50% at 50% 50%,
+    color-mix(in srgb, var(--accent) 32%, transparent),
+    transparent 75%
+  );
+}
+
+.scanner-reticle {
+  animation: scannerReticleBreath 2.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.scanner-lock-flash {
+  animation: scannerLockFlash 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

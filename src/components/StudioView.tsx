@@ -1,0 +1,1157 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import JSZip from 'jszip';
+import {
+  AlertTriangle,
+  Archive,
+  Barcode as BarcodeIcon,
+  Bookmark,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  FileCode2,
+  Frame,
+  Grid2x2,
+  ImagePlus,
+  Maximize2,
+  Printer,
+  QrCode,
+  RotateCcw,
+  ScanLine,
+  Shuffle,
+  SlidersHorizontal,
+  Upload,
+  XCircle,
+  ZoomIn,
+} from 'lucide-react';
+import {
+  DEFAULT_BARCODE_CONFIG,
+  QR_MATRIX_VERSIONS,
+  SYMBOLOGIES,
+} from '../data/barcodePresets';
+import type {
+  BarcodeConfig,
+  BarcodeFormat,
+  DynamicQrLink,
+  PngScale,
+  QrVersionOption,
+} from '../types/barcode';
+import {
+  analyzeScanContrast,
+  buildExportFilename,
+  copyBarcodePngToClipboard,
+  copyBarcodeSvgToClipboard,
+  exportBarcodeAsPng,
+  exportBarcodeAsSvg,
+  generateBarcodeSvgString,
+  renderBarcodeToPngBlob,
+  triggerDownload,
+  type RenderResult,
+} from '../utils/barcodeEngine';
+import {
+  exportStickerSheetPdf,
+  generateSingleDesignPdfBlob,
+} from '../utils/pdfSheetExporter';
+import { AnimatedScannerOverlay } from './AnimatedScannerOverlay';
+import { BarcodeSvg } from './BarcodeSvg';
+import { DynamicQrPanel } from './DynamicQrPanel';
+import { QrTemplateBuilder } from './QrTemplateBuilder';
+import { StudioDrawers, type StudioDrawerTab } from './StudioDrawers';
+
+type ZoomLevel = 'fit' | '100' | '150';
+
+interface StudioViewProps {
+  config: BarcodeConfig;
+  onChangeConfig: (next: BarcodeConfig) => void;
+  pngScale: PngScale;
+  onChangePngScale: (scale: PngScale) => void;
+  onRenderStateChange: (result: RenderResult) => void;
+  onSaveToHistory: (config: BarcodeConfig, label?: string) => void;
+  dynamicLinks: DynamicQrLink[];
+  onSaveDynamicLink: (payload: {
+    slug: string;
+    title: string;
+    targetUrl: string;
+    note?: string;
+    active?: boolean;
+  }) => DynamicQrLink;
+  onToggleDynamicActive: (slug: string) => void;
+  onRemoveDynamicLink: (id: string) => void;
+  onTestDynamicScan: (slug: string) => void;
+  onOpenScannerTest: () => void;
+  onNotify: (message: string, tone?: 'success' | 'error') => void;
+}
+
+export function StudioView({
+  config,
+  onChangeConfig,
+  pngScale,
+  onChangePngScale,
+  onRenderStateChange,
+  onSaveToHistory,
+  dynamicLinks,
+  onSaveDynamicLink,
+  onToggleDynamicActive,
+  onRemoveDynamicLink,
+  onTestDynamicScan,
+  onOpenScannerTest,
+  onNotify,
+}: StudioViewProps) {
+  const [activeDrawer, setActiveDrawer] = useState<StudioDrawerTab>('none');
+  const [zoom, setZoom] = useState<ZoomLevel>('fit');
+  const [forceCheckerboard, setForceCheckerboard] = useState(false);
+  const [showScanLaser, setShowScanLaser] = useState(false);
+  const [renderResult, setRenderResult] = useState<RenderResult>({
+    valid: true,
+    error: null,
+    width: 0,
+    height: 0,
+  });
+  const [saveLabel, setSaveLabel] = useState('');
+  const [showSaveInput, setShowSaveInput] = useState(false);
+  const [copiedType, setCopiedType] = useState<'svg' | 'png' | null>(null);
+  const [isExportingPng, setIsExportingPng] = useState(false);
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [isExportingZip, setIsExportingZip] = useState(false);
+
+  const [barHexDraft, setBarHexDraft] = useState(config.lineColor);
+  const [bgHexDraft, setBgHexDraft] = useState(config.background);
+  const [textHexDraft, setTextHexDraft] = useState(config.textColor);
+  const [eyeHexDraft, setEyeHexDraft] = useState(config.qrEyeColor);
+  const [grad2HexDraft, setGrad2HexDraft] = useState(config.gradientColor2);
+  const [frameHexDraft, setFrameHexDraft] = useState(config.frameColor);
+
+  const [last1dState, setLast1dState] = useState<{ format: BarcodeFormat; value: string }>({
+    format: config.format === 'QRCODE' ? 'CODE128' : config.format,
+    value: config.format === 'QRCODE' ? DEFAULT_BARCODE_CONFIG.value : config.value,
+  });
+  const [lastQrValue, setLastQrValue] = useState<string>(
+    config.format === 'QRCODE'
+      ? config.value
+      : SYMBOLOGIES.find((s) => s.id === 'QRCODE')?.sampleValue ?? 'https://gariskode.id'
+  );
+
+  useEffect(() => setBarHexDraft(config.lineColor), [config.lineColor]);
+  useEffect(() => setBgHexDraft(config.background), [config.background]);
+  useEffect(() => setTextHexDraft(config.textColor), [config.textColor]);
+  useEffect(() => setEyeHexDraft(config.qrEyeColor), [config.qrEyeColor]);
+  useEffect(() => setGrad2HexDraft(config.gradientColor2), [config.gradientColor2]);
+  useEffect(() => setFrameHexDraft(config.frameColor), [config.frameColor]);
+
+  const isQr = config.format === 'QRCODE';
+
+  useEffect(() => {
+    if (!isQr && activeDrawer === 'logo') {
+      setActiveDrawer('none');
+    }
+  }, [isQr, activeDrawer]);
+
+  const linearSymbologies = useMemo(
+    () => SYMBOLOGIES.filter((s) => s.id !== 'QRCODE'),
+    []
+  );
+
+  const activeSymbology = useMemo(
+    () => SYMBOLOGIES.find((s) => s.id === config.format) ?? SYMBOLOGIES[0],
+    [config.format]
+  );
+
+  const contrast = useMemo(
+    () =>
+      analyzeScanContrast(
+        config.lineColor,
+        config.background,
+        config.transparentBg,
+        config.useGradient,
+        config.gradientColor2
+      ),
+    [
+      config.lineColor,
+      config.background,
+      config.transparentBg,
+      config.useGradient,
+      config.gradientColor2,
+    ]
+  );
+
+  const updateConfig = useCallback(
+    (patch: Partial<BarcodeConfig>) => {
+      const next = { ...config, ...patch };
+      if (patch.lineColor) setBarHexDraft(patch.lineColor);
+      if (patch.background) setBgHexDraft(patch.background);
+      if (patch.textColor) setTextHexDraft(patch.textColor);
+      if (patch.qrEyeColor) setEyeHexDraft(patch.qrEyeColor);
+      if (patch.gradientColor2) setGrad2HexDraft(patch.gradientColor2);
+      if (patch.frameColor) setFrameHexDraft(patch.frameColor);
+      onChangeConfig(next);
+    },
+    [config, onChangeConfig]
+  );
+
+  const handleRenderResult = useCallback(
+    (result: RenderResult) => {
+      setRenderResult((prev) => {
+        if (
+          prev.valid === result.valid &&
+          prev.error === result.error &&
+          prev.width === result.width &&
+          prev.height === result.height &&
+          prev.matrixSize === result.matrixSize
+        ) {
+          return prev;
+        }
+        return result;
+      });
+      onRenderStateChange(result);
+    },
+    [onRenderStateChange]
+  );
+
+  const handleSwitchMode = (targetMode: '1d' | 'qr') => {
+    if (targetMode === 'qr' && !isQr) {
+      setLast1dState({ format: config.format, value: config.value });
+      updateConfig({
+        format: 'QRCODE',
+        value: lastQrValue,
+      });
+    } else if (targetMode === '1d' && isQr) {
+      setLastQrValue(config.value);
+      updateConfig({
+        format: last1dState.format,
+        value: last1dState.value,
+      });
+    }
+  };
+
+  const handleFormatChange = (nextFormat: BarcodeFormat) => {
+    const sym = SYMBOLOGIES.find((s) => s.id === nextFormat);
+    const nextValue = sym ? sym.sampleValue : config.value;
+    if (nextFormat !== 'QRCODE') {
+      setLast1dState({ format: nextFormat, value: nextValue });
+    }
+    updateConfig({
+      format: nextFormat,
+      value: nextValue,
+    });
+  };
+
+  const handleGenerateRandom = () => {
+    updateConfig({ value: activeSymbology.generateRandom(), qrVersion: 'auto' });
+  };
+
+  const handleSwapColors = () => {
+    const nextLine = config.background;
+    const nextBg = config.lineColor;
+    updateConfig({
+      lineColor: nextLine,
+      background: nextBg,
+      transparentBg: false,
+      textColor: config.syncTextColor ? nextLine : config.textColor,
+      qrEyeColor: config.syncQrEyeColor ? nextLine : config.qrEyeColor,
+      frameColor: config.syncFrameColor ? nextLine : config.frameColor,
+    });
+  };
+
+  const handleDownloadSvg = () => {
+    const ok = exportBarcodeAsSvg(config);
+    if (ok) {
+      onNotify('File vektor SVG berhasil diunduh.', 'success');
+    } else {
+      onNotify('Gagal mengekspor SVG. Periksa validitas kode.', 'error');
+    }
+  };
+
+  const handleDownloadPng = async () => {
+    setIsExportingPng(true);
+    const ok = await exportBarcodeAsPng(config, pngScale);
+    setIsExportingPng(false);
+    if (ok) {
+      onNotify(`Gambar PNG ${pngScale}× berhasil diunduh.`, 'success');
+    } else {
+      onNotify('Gagal mengekspor PNG. Periksa validitas kode.', 'error');
+    }
+  };
+
+  const handleExportA4Pdf = async (copies = 12, cols: 2 | 3 | 4 = 3) => {
+    if (!renderResult.valid) return;
+    setIsExportingPdf(true);
+    const list = Array.from({ length: copies }, () => config);
+    const filename = buildExportFilename(config, 'pdf').replace('.pdf', `_a4_${copies}stiker.pdf`);
+    const ok = await exportStickerSheetPdf(
+      list,
+      {
+        columns: cols,
+        showCutGuides: true,
+        sheetTitle: `GarisKode · ${activeSymbology.name} (${copies} Stiker A4)`,
+      },
+      filename
+    );
+    setIsExportingPdf(false);
+    if (ok) {
+      onNotify(`Lembar stiker A4 PDF (${copies} label) berhasil diunduh.`, 'success');
+    } else {
+      onNotify('Gagal menyusun lembar PDF A4.', 'error');
+    }
+  };
+
+  const handleDownloadAllZip = async () => {
+    if (!renderResult.valid) return;
+    setIsExportingZip(true);
+    try {
+      const [pngBlob, pdfBlob] = await Promise.all([
+        renderBarcodeToPngBlob(config, pngScale),
+        generateSingleDesignPdfBlob(config, activeSymbology.name),
+      ]);
+      const svgResult = generateBarcodeSvgString(config);
+
+      if (!pngBlob || !svgResult.valid || !svgResult.svgString || !pdfBlob) {
+        onNotify('Gagal menyiapkan paket ZIP. Pastikan kode valid.', 'error');
+        return;
+      }
+
+      const zip = new JSZip();
+      zip.file(buildExportFilename(config, 'png', pngScale), pngBlob);
+      zip.file(buildExportFilename(config, 'svg'), svgResult.svgString);
+      zip.file(buildExportFilename(config, 'pdf'), pdfBlob);
+
+      const zipBlob = await zip.generateAsync({ type: 'blob' });
+      const zipFilename = buildExportFilename(config, 'zip').replace('.zip', '_paket_lengkap.zip');
+      triggerDownload(zipBlob, zipFilename);
+      onNotify(`Paket ZIP (PNG ${pngScale}×, SVG, dan PDF) berhasil diunduh.`, 'success');
+    } catch {
+      onNotify('Gagal membuat arsip ZIP.', 'error');
+    } finally {
+      setIsExportingZip(false);
+    }
+  };
+
+  const handleCopySvg = async () => {
+    const ok = await copyBarcodeSvgToClipboard(config);
+    if (ok) {
+      setCopiedType('svg');
+      onNotify('Kode SVG disalin ke papan klip.', 'success');
+      setTimeout(() => setCopiedType(null), 1800);
+    } else {
+      onNotify('Gagal menyalin kode SVG.', 'error');
+    }
+  };
+
+  const handleCopyPng = async () => {
+    const ok = await copyBarcodePngToClipboard(config, pngScale);
+    if (ok) {
+      setCopiedType('png');
+      onNotify(`Gambar PNG (${pngScale}×) disalin ke papan klip.`, 'success');
+      setTimeout(() => setCopiedType(null), 1800);
+    } else {
+      onNotify('Browser tidak mendukung salin gambar langsung. Gunakan Unduh PNG.', 'error');
+    }
+  };
+
+  const handleConfirmSave = () => {
+    if (!renderResult.valid) return;
+    onSaveToHistory(config, saveLabel);
+    setSaveLabel('');
+    setShowSaveInput(false);
+    onNotify('Desain disimpan ke Riwayat.', 'success');
+  };
+
+  const handleReset = () => {
+    const nextConfig: BarcodeConfig = isQr
+      ? {
+          ...DEFAULT_BARCODE_CONFIG,
+          format: 'QRCODE',
+          value:
+            SYMBOLOGIES.find((s) => s.id === 'QRCODE')?.sampleValue ??
+            'https://gariskode.id/produk/GK-2026',
+        }
+      : { ...DEFAULT_BARCODE_CONFIG };
+    onChangeConfig(nextConfig);
+    onNotify('Pengaturan dikembalikan ke standar.', 'success');
+  };
+
+  const cycleZoom = () => {
+    const order: ZoomLevel[] = ['fit', '100', '150'];
+    setZoom(order[(order.indexOf(zoom) + 1) % order.length]);
+  };
+
+  const isClassicBlack =
+    !config.useGradient &&
+    !config.transparentBg &&
+    config.background.toUpperCase() === '#FFFFFF' &&
+    (config.lineColor.toUpperCase() === '#111827' || config.lineColor.toUpperCase() === '#000000');
+
+  const isIndigoPreset =
+    !config.useGradient &&
+    !config.transparentBg &&
+    config.background.toUpperCase() === '#FFFFFF' &&
+    config.lineColor.toUpperCase() === '#4F46E5';
+
+  const scaledWidth = Math.round(renderResult.width * pngScale);
+  const scaledHeight = Math.round(renderResult.height * pngScale);
+  const useCheckerSurface = config.transparentBg || forceCheckerboard;
+  const zoomLabel = zoom === 'fit' ? '100%' : `${zoom}%`;
+
+  const toggleDrawer = (tab: StudioDrawerTab) => {
+    setActiveDrawer((prev) => (prev === tab ? 'none' : tab));
+  };
+
+  return (
+    <div className="max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 md:pb-10">
+      {/* Centered Hero Studio Title & Subtitle */}
+      <div className="max-w-2xl mx-auto text-center mb-5 sm:mb-6 animate-fade-in">
+        <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)] text-balance">
+          Studio Generator Barcode & QR Code
+        </h1>
+        <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed max-w-md sm:max-w-xl mx-auto">
+          Buat barcode 1D maupun QR Code statis & dinamis dengan gradasi warna, logo sendiri, bingkai label, hingga cetak stiker A4.
+        </p>
+
+        {/* Full-Width High-Contrast Mode Switcher: Barcode 1D | QR Code */}
+        <div
+          role="group"
+          aria-label="Pilih tipe kode"
+          className="mt-4 sm:mt-5 ui-well grid grid-cols-2 p-1.5 rounded-2xl gap-1.5 max-w-xl mx-auto"
+        >
+          <button
+            type="button"
+            onClick={() => handleSwitchMode('1d')}
+            className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap ${
+              !isQr
+                ? 'ui-mode-active'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <BarcodeIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Barcode 1D</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchMode('qr')}
+            className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap ${
+              isQr
+                ? 'ui-mode-active'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <QrCode className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>QR Code</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Responsive Workbench: 2-Column on Desktop, Vertical Stack on Mobile */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
+        {/* LEFT COLUMN (Desktop) / TOP CARD (Mobile): Precision Drafting-Ruler Preview Stage */}
+        <section className="lg:col-span-7 animate-fade-in-delay-1">
+          <div className="ui-panel rounded-2xl overflow-hidden">
+            {/* Stage Top Toolbar: Always 1 clean row on mobile & desktop */}
+            <div className="px-3.5 sm:px-5 py-3 border-b ui-divider flex items-center justify-between gap-2">
+              <div className="ui-well px-2.5 sm:px-3 py-1.5 rounded-xl flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[var(--text-muted)] tabular-nums min-w-0 truncate">
+                <span className="font-semibold text-[var(--text-primary)] shrink-0">
+                  {isQr
+                    ? config.qrMode === 'dynamic'
+                      ? 'QR Dinamis'
+                      : 'QR Statis'
+                    : activeSymbology.name}
+                </span>
+                {isQr && renderResult.valid && renderResult.matrixSize && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono font-medium text-[var(--accent)] shrink-0">
+                      {renderResult.matrixSize}×{renderResult.matrixSize}
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span className="truncate">
+                  {renderResult.valid && renderResult.width > 0
+                    ? `${renderResult.width}×${renderResult.height}px`
+                    : 'Tidak valid'}
+                </span>
+                <span aria-hidden="true" className="hidden sm:inline">
+                  ·
+                </span>
+                <span className="hidden sm:inline shrink-0">{contrast.ratio}:1</span>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowScanLaser((v) => !v)}
+                  title="Pratinjau animasi laser pemindai"
+                  className={`btn btn-xs h-9 sm:h-8 min-h-0 px-2.5 text-xs font-semibold rounded-xl ui-btn ${
+                    showScanLaser ? 'ui-btn-primary' : 'ui-btn-secondary'
+                  }`}
+                >
+                  <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Laser</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setForceCheckerboard((v) => !v)}
+                  title="Tampilkan pola transparansi"
+                  className={`btn btn-xs h-9 sm:h-8 min-h-0 px-2.5 text-xs font-semibold rounded-xl ui-btn ${
+                    useCheckerSurface ? 'ui-btn-primary' : 'ui-btn-secondary'
+                  }`}
+                >
+                  <Grid2x2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Grid</span>
+                </button>
+
+                <div
+                  role="group"
+                  aria-label="Skala pratinjau"
+                  className="hidden sm:inline-flex ui-well items-center p-0.5 rounded-xl"
+                >
+                  {(['fit', '100', '150'] as ZoomLevel[]).map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => setZoom(level)}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
+                        zoom === level
+                          ? 'ui-seg-active'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {level === 'fit' ? 'Pas' : `${level}%`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Drafting-Ruler Preview Canvas */}
+            <div className="relative overflow-hidden">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-4 sm:left-5 right-0 h-4 sm:h-5 ruler-top z-10"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-4 sm:top-5 left-0 bottom-0 w-4 sm:w-5 ruler-left z-10"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 left-0 w-4 sm:w-5 h-4 sm:h-5 border-r border-b border-[var(--ruler-line)] z-10"
+              />
+
+              <div
+                className={`min-h-[270px] sm:min-h-[380px] pt-10 pb-16 pl-8 pr-4 sm:pt-12 sm:pb-16 sm:px-14 flex items-center justify-center overflow-auto transition-colors duration-200 ${
+                  useCheckerSurface ? 'stage-checkerboard' : 'stage-dotgrid'
+                }`}
+              >
+                {renderResult.valid ? (
+                  <div
+                    className={`transition-transform duration-200 ease-out origin-center ${
+                      zoom === 'fit' ? 'max-w-full' : ''
+                    }`}
+                    style={{
+                      transform:
+                        zoom === '150' ? 'scale(1.22)' : zoom === '100' ? 'scale(1)' : 'scale(1)',
+                    }}
+                  >
+                    <div
+                      className={`relative rounded-xl overflow-hidden transition-shadow duration-200 max-w-full ${
+                        config.transparentBg && config.frameMode === 'none'
+                          ? ''
+                          : 'shadow-[0_14px_34px_-10px_rgba(15,23,42,0.22),0_2px_8px_rgba(15,23,42,0.06)]'
+                      }`}
+                    >
+                      <BarcodeSvg
+                        config={config}
+                        onRenderResult={handleRenderResult}
+                        className={`block h-auto ${zoom === 'fit' ? 'max-w-full' : 'max-w-none'}`}
+                      />
+                      {showScanLaser && <AnimatedScannerOverlay variant="surface" />}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="ui-panel max-w-sm text-center px-5 py-6 rounded-2xl animate-fade-in">
+                    <XCircle className="w-8 h-8 text-red-500 mx-auto mb-2.5" aria-hidden="true" />
+                    <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                      Format kode belum sesuai
+                    </h2>
+                    <p className="mt-1.5 text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+                      {renderResult.error}
+                    </p>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      {isQr && config.qrVersion !== 'auto' ? (
+                        <button
+                          type="button"
+                          onClick={() => updateConfig({ qrVersion: 'auto' })}
+                          className="btn btn-sm h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+                        >
+                          Atur Matriks Otomatis
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleGenerateRandom}
+                          className="btn btn-sm h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+                        >
+                          <Shuffle className="w-4 h-4" aria-hidden="true" />
+                          <span>Gunakan Contoh {activeSymbology.name}</span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="hidden">
+                      <BarcodeSvg config={config} onRenderResult={handleRenderResult} />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Floating Bottom Stage Status Bar */}
+              <div className="pointer-events-none absolute inset-x-0 bottom-2.5 sm:bottom-3 pl-6 pr-3 sm:px-5 flex items-center justify-between gap-2 z-10">
+                <div className="pointer-events-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={cycleZoom}
+                    title="Ganti skala pratinjau"
+                    className="ui-btn ui-btn-secondary min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-medium tabular-nums"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                    <span>{zoom === 'fit' ? 'Pas' : zoomLabel}</span>
+                    <span className="hidden sm:inline-block h-3.5 w-px bg-[var(--divider)] mx-0.5" aria-hidden="true" />
+                    <Maximize2 className="hidden sm:inline-block w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
+                  </button>
+
+                  {renderResult.valid && (
+                    <button
+                      type="button"
+                      onClick={onOpenScannerTest}
+                      title="Uji pemindaian langsung pada desain ini"
+                      className="ui-btn ui-btn-secondary min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-semibold"
+                    >
+                      <ScanLine className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      <span>Uji Pindai</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="pointer-events-auto ui-panel min-h-[34px] px-3 py-1 rounded-xl flex items-center gap-1.5 text-[11px] sm:text-xs">
+                  {!renderResult.valid ? (
+                    <>
+                      <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" aria-hidden="true" />
+                      <span className="font-semibold text-red-600 dark:text-red-400">
+                        Belum Valid
+                      </span>
+                    </>
+                  ) : contrast.level === 'optimal' ? (
+                    <>
+                      <CheckCircle2
+                        className="w-3.5 h-3.5 text-emerald-500 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        Siap Diunduh
+                      </span>
+                      <span aria-hidden="true" className="hidden sm:inline text-[var(--text-muted)]">
+                        ·
+                      </span>
+                      <span className="hidden sm:inline text-[var(--text-muted)]">
+                        PNG · SVG · PDF · ZIP
+                      </span>
+                    </>
+                  ) : contrast.level === 'caution' ? (
+                    <>
+                      <AlertTriangle
+                        className="w-3.5 h-3.5 text-amber-500 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="font-semibold text-amber-600 dark:text-amber-400">
+                        {contrast.label}
+                      </span>
+                      <span aria-hidden="true" className="text-[var(--text-muted)]">
+                        ·
+                      </span>
+                      <span className="font-mono text-[var(--text-muted)] tabular-nums">
+                        {contrast.ratio}:1
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" aria-hidden="true" />
+                      <span className="font-semibold text-red-600 dark:text-red-400">
+                        Kontras {contrast.ratio}:1
+                      </span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* RIGHT COLUMN (Desktop) / SECOND CARD (Mobile): Kustomisasi & Input */}
+        <aside className="lg:col-span-5 ui-panel rounded-2xl p-4 sm:p-6 space-y-4 animate-fade-in-delay-2">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-base sm:text-lg font-bold text-[var(--text-primary)]">
+              Kustomisasi & Input
+            </h2>
+            <button
+              type="button"
+              onClick={handleReset}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-2 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Reset</span>
+            </button>
+          </div>
+
+          {/* 1. Primary Input Area */}
+          {isQr ? (
+            <div className="space-y-3.5">
+              {/* Static vs Dynamic QR Switch + Inline Matrix Selector */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div
+                  role="group"
+                  aria-label="Versi QR Statis atau Dinamis"
+                  className="ui-well grid grid-cols-2 gap-1 p-1 rounded-xl"
+                >
+                  <button
+                    type="button"
+                    onClick={() => updateConfig({ qrMode: 'static' })}
+                    className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      config.qrMode === 'static'
+                        ? 'ui-seg-active'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    QR Statis
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateConfig({ qrMode: 'dynamic' })}
+                    className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                      config.qrMode === 'dynamic'
+                        ? 'ui-seg-active'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    QR Dinamis
+                  </button>
+                </div>
+
+                {/* Quick Matrix Version Picker (21x21, 25x25, etc.) */}
+                <div className="ui-input flex items-center gap-2 min-h-[44px] px-3 py-1 rounded-xl">
+                  <label
+                    htmlFor="quick-qr-matrix"
+                    className="text-xs text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                  >
+                    Matriks:
+                  </label>
+                  <select
+                    id="quick-qr-matrix"
+                    value={String(config.qrVersion)}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const next: QrVersionOption =
+                        raw === 'auto' ? 'auto' : (parseInt(raw, 10) as QrVersionOption);
+                      updateConfig({ qrVersion: next });
+                    }}
+                    className="flex-1 min-w-0 bg-transparent font-mono text-base sm:text-xs font-semibold text-[var(--text-primary)] focus:outline-none cursor-pointer"
+                  >
+                    {QR_MATRIX_VERSIONS.map((item) => (
+                      <option
+                        key={String(item.id)}
+                        value={String(item.id)}
+                        className="text-neutral-900"
+                      >
+                        {item.label}
+                      </option>
+                    ))}
+                    {typeof config.qrVersion === 'number' &&
+                      !QR_MATRIX_VERSIONS.some((item) => item.id === config.qrVersion) && (
+                        <option value={String(config.qrVersion)} className="text-neutral-900">
+                          {config.qrVersion * 4 + 17}×{config.qrVersion * 4 + 17} (V{config.qrVersion})
+                        </option>
+                      )}
+                  </select>
+                </div>
+              </div>
+
+              {config.qrMode === 'dynamic' ? (
+                <DynamicQrPanel
+                  slug={config.dynamicSlug}
+                  baseUrl={config.dynamicBaseUrl}
+                  links={dynamicLinks}
+                  onChangeSlug={(nextSlug) => updateConfig({ dynamicSlug: nextSlug })}
+                  onChangeBaseUrl={(nextBaseUrl) =>
+                    updateConfig({ dynamicBaseUrl: nextBaseUrl })
+                  }
+                  onSaveLink={onSaveDynamicLink}
+                  onToggleActive={onToggleDynamicActive}
+                  onRemoveLink={onRemoveDynamicLink}
+                  onTestDynamicScan={onTestDynamicScan}
+                  onNotify={onNotify}
+                />
+              ) : (
+                <QrTemplateBuilder
+                  value={config.value}
+                  onChangeValue={(val) => updateConfig({ value: val })}
+                  valid={renderResult.valid}
+                  onRandomSample={handleGenerateRandom}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <div
+                  className={`ui-input flex items-center gap-2.5 min-h-[46px] px-3.5 py-2 rounded-xl ${
+                    !renderResult.valid ? '!border-red-500' : ''
+                  }`}
+                >
+                  <label
+                    htmlFor="barcode-value"
+                    className="text-xs sm:text-sm text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                  >
+                    Isi Kode:
+                  </label>
+                  <input
+                    id="barcode-value"
+                    type="text"
+                    value={config.value}
+                    onChange={(e) => updateConfig({ value: e.target.value })}
+                    placeholder={activeSymbology.sampleValue}
+                    spellCheck={false}
+                    className="flex-1 min-w-0 bg-transparent font-mono text-base sm:text-sm font-medium text-[var(--text-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleGenerateRandom}
+                    title="Buat contoh kode valid"
+                    className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--accent)] transition-colors cursor-pointer shrink-0 rounded-lg"
+                  >
+                    <Shuffle className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-xs text-[var(--text-muted)] px-1">
+                  <span>Teks / Nilai Barcode</span>
+                  <span className="font-mono tabular-nums">{config.value.length} kar</span>
+                </div>
+              </div>
+
+              <div className="ui-input flex items-center gap-2.5 min-h-[46px] px-3.5 py-2 rounded-xl">
+                <label
+                  htmlFor="barcode-format"
+                  className="text-xs sm:text-sm text-[var(--text-muted)] whitespace-nowrap shrink-0"
+                >
+                  Tipe:
+                </label>
+                <select
+                  id="barcode-format"
+                  value={config.format}
+                  onChange={(e) => handleFormatChange(e.target.value as BarcodeFormat)}
+                  className="flex-1 min-w-0 bg-transparent text-base sm:text-sm font-medium text-[var(--text-primary)] focus:outline-none cursor-pointer"
+                >
+                  {linearSymbologies.map((sym) => (
+                    <option key={sym.id} value={sym.id} className="text-neutral-900">
+                      {sym.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {/* 2. Symmetrical Quick Color & Feature Studio Drawers */}
+          <div className="space-y-2 pt-1">
+            {/* Row 1: Quick Color Presets */}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  updateConfig({
+                    useGradient: false,
+                    lineColor: '#111827',
+                    background: '#FFFFFF',
+                    transparentBg: false,
+                    textColor: '#111827',
+                    syncTextColor: true,
+                    qrEyeColor: '#111827',
+                    syncQrEyeColor: true,
+                  })
+                }
+                className={`ui-btn min-h-[42px] px-2.5 py-2 text-xs rounded-xl border ${
+                  isClassicBlack
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'ui-btn-secondary'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-3 h-3 rounded-full bg-[#111827] border border-black/15 shrink-0"
+                />
+                <span>Hitam</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  updateConfig({
+                    useGradient: false,
+                    lineColor: '#4F46E5',
+                    background: '#FFFFFF',
+                    transparentBg: false,
+                    textColor: '#4F46E5',
+                    syncTextColor: true,
+                    qrEyeColor: '#4F46E5',
+                    syncQrEyeColor: true,
+                  })
+                }
+                className={`ui-btn min-h-[42px] px-2.5 py-2 text-xs rounded-xl border ${
+                  isIndigoPreset
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'ui-btn-secondary'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-3 h-3 rounded-full bg-[#4F46E5] shrink-0"
+                />
+                <span>Indigo</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => toggleDrawer('color')}
+                className={`ui-btn min-h-[42px] px-2.5 py-2 text-xs rounded-xl border ${
+                  activeDrawer === 'color' || config.useGradient || (!isClassicBlack && !isIndigoPreset)
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'ui-btn-secondary'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-3 h-3 rounded-full shrink-0"
+                  style={{
+                    background:
+                      'conic-gradient(#EF4444, #F59E0B, #10B981, #3B82F6, #8B5CF6, #EF4444)',
+                  }}
+                />
+                <span>{config.useGradient ? 'Gradasi' : 'Warna'}</span>
+              </button>
+            </div>
+
+            {/* Row 2: Studio Feature Drawers (Logo [QR], Bingkai/Label, Gaya & Ukuran) */}
+            <div className={`grid gap-2 ${isQr ? 'grid-cols-3' : 'grid-cols-2'}`}>
+              {isQr && (
+                <button
+                  type="button"
+                  onClick={() => toggleDrawer('logo')}
+                  className={`ui-btn min-h-[42px] px-2.5 py-2 text-xs rounded-xl border ${
+                    activeDrawer === 'logo' || config.qrLogoPreset !== 'none'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                      : 'ui-btn-secondary'
+                  }`}
+                >
+                  <ImagePlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Logo</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => toggleDrawer('frame')}
+                className={`ui-btn min-h-[42px] px-2.5 py-2 text-xs rounded-xl border ${
+                  activeDrawer === 'frame' || config.frameMode !== 'none'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'ui-btn-secondary'
+                }`}
+              >
+                <Frame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Bingkai</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => toggleDrawer('layout')}
+                className={`ui-btn min-h-[42px] px-2.5 py-2 text-xs rounded-xl border ${
+                  activeDrawer === 'layout'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'ui-btn-secondary'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isQr ? 'Gaya & Mata' : 'Tata Letak'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 3. Active Expandable Drawer */}
+          <StudioDrawers
+            activeDrawer={activeDrawer}
+            config={config}
+            isQr={isQr}
+            matrixSize={renderResult.matrixSize}
+            barHexDraft={barHexDraft}
+            bgHexDraft={bgHexDraft}
+            textHexDraft={textHexDraft}
+            eyeHexDraft={eyeHexDraft}
+            grad2HexDraft={grad2HexDraft}
+            frameHexDraft={frameHexDraft}
+            onBarHexDraft={setBarHexDraft}
+            onBgHexDraft={setBgHexDraft}
+            onTextHexDraft={setTextHexDraft}
+            onEyeHexDraft={setEyeHexDraft}
+            onGrad2HexDraft={setGrad2HexDraft}
+            onFrameHexDraft={setFrameHexDraft}
+            onUpdateConfig={updateConfig}
+            onSwapColors={handleSwapColors}
+            onExportA4Pdf={handleExportA4Pdf}
+            isExportingPdf={isExportingPdf}
+            canExport={renderResult.valid}
+            onNotify={onNotify}
+          />
+
+          {/* 4. Prominent Export Buttons + All-in-One ZIP Bundle (PNG + SVG + PDF) */}
+          <div className="pt-2 space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={handleDownloadPng}
+                disabled={!renderResult.valid || isExportingPng}
+                className="btn h-12 min-h-0 px-4 text-sm rounded-xl ui-btn ui-btn-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              >
+                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">
+                  {isExportingPng
+                    ? 'Memproses...'
+                    : renderResult.valid && scaledWidth > 0
+                      ? `Unduh PNG (${scaledWidth}×${scaledHeight}px)`
+                      : 'Unduh PNG'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadSvg}
+                disabled={!renderResult.valid}
+                className="btn h-12 min-h-0 px-4 text-sm rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              >
+                <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Ekspor SVG</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleDownloadAllZip}
+              disabled={!renderResult.valid || isExportingZip}
+              className="w-full btn h-11 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary border-[var(--accent)]/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              <Archive className="w-4 h-4 text-[var(--accent)] shrink-0" aria-hidden="true" />
+              <span>
+                {isExportingZip
+                  ? 'Mengemas PNG, SVG & PDF...'
+                  : 'Unduh Paket ZIP (PNG · SVG · PDF)'}
+              </span>
+            </button>
+          </div>
+
+          {/* 5. Compact Scale, PDF A4, Clipboard & Save Utility Strip */}
+          <div className="pt-3 border-t ui-divider flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="group"
+              aria-label="Skala PNG"
+              className="ui-well inline-flex items-center p-0.5 rounded-lg"
+            >
+              {([1, 2, 4] as PngScale[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => onChangePngScale(s)}
+                  className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all cursor-pointer tabular-nums ${
+                    pngScale === s
+                      ? 'ui-seg-active'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {s}×
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleExportA4Pdf(12, 3)}
+                disabled={!renderResult.valid || isExportingPdf}
+                title="Unduh lembar stiker A4 siap cetak (12 stiker)"
+                className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{isExportingPdf ? 'PDF...' : 'PDF A4'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyPng}
+                disabled={!renderResult.valid}
+                className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
+              >
+                {copiedType === 'png' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>Salin</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopySvg}
+                disabled={!renderResult.valid}
+                className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
+              >
+                {copiedType === 'svg' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
+                ) : (
+                  <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>SVG</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowSaveInput((v) => !v)}
+                disabled={!renderResult.valid}
+                className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
+              >
+                <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Simpan</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Save Preset Drawer */}
+          {showSaveInput && (
+            <div className="pt-3 border-t ui-divider flex items-center gap-2 animate-fade-in">
+              <input
+                type="text"
+                value={saveLabel}
+                onChange={(e) => setSaveLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleConfirmSave();
+                }}
+                placeholder={`Nama preset (mis. ${config.value.slice(0, 16)})`}
+                className="flex-1 min-w-0 px-3 py-2 text-base sm:text-xs rounded-xl ui-input"
+              />
+              <button
+                type="button"
+                onClick={handleConfirmSave}
+                className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+              >
+                Simpan
+              </button>
+            </div>
+          )}
+        </aside>
+      </div>
+    </div>
+  );
+}
