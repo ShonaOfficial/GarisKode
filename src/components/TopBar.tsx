@@ -125,20 +125,20 @@ export function TopBar({
 
   return (
     <header className="relative md:sticky top-0 z-30 ui-header">
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
+      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-5">
         {/* Zone 1: Brand mark + gradient wordmark */}
         <button
           type="button"
           onClick={() => onChangeView('studio')}
-          className="inline-flex items-center gap-2.5 min-h-[44px] font-display text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg"
+          className="inline-flex items-center gap-2 sm:gap-2.5 min-w-0 min-h-[40px] sm:min-h-[44px] font-display text-base sm:text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg cursor-pointer"
         >
           <span
             aria-hidden="true"
-            className="w-9 h-9 rounded-xl ui-well border border-[var(--accent)]/40 inline-flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_var(--accent)]"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl ui-well border border-[var(--accent)]/40 inline-flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_var(--accent)]"
           >
-            <ScanBarcode className="w-[18px] h-[18px] text-[var(--accent-readable)]" />
+            <ScanBarcode className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-[var(--accent-readable)]" />
           </span>
-          <span className="ui-brand-gradient">GarisKode</span>
+          <span className="ui-brand-gradient truncate">GarisKode</span>
         </button>
 
         {/* Zone 2: Floating Segmented Navigation Capsule on Desktop */}
@@ -185,22 +185,22 @@ export function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Theme Switcher + Notification Bell + User Account */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Theme Switcher + Pro + Notification Bell + User Account */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <div ref={menuContainerRef} className="relative shrink-0">
             <button
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              className="btn btn-sm h-10 min-h-0 px-3 sm:px-3.5 text-xs sm:text-[13px] rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              aria-label={`Ganti tema (${activeThemeMeta.label})`}
+              className="btn btn-sm h-9 sm:h-10 min-h-0 px-2 sm:px-3.5 text-xs sm:text-[13px] rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             >
               <ActiveThemeIcon
                 className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
                 aria-hidden="true"
               />
               <span className="hidden sm:inline">{activeThemeMeta.label}</span>
-              <span className="sm:hidden">{activeThemeMeta.shortLabel}</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
                   menuOpen ? 'rotate-180' : ''
@@ -271,7 +271,8 @@ export function TopBar({
             type="button"
             onClick={onOpenPricingModal}
             title="Lihat Paket Free vs Premium"
-            className={`btn btn-sm h-10 min-h-0 px-2.5 sm:px-3 text-xs rounded-xl ui-btn whitespace-nowrap shrink-0 ${
+            aria-label="Lihat Paket Free vs Premium"
+            className={`btn btn-sm w-9 sm:w-auto h-9 sm:h-10 min-h-0 px-0 sm:px-3 text-xs rounded-xl ui-btn whitespace-nowrap shrink-0 ${
               user?.isPremiumActive || user?.role === 'admin'
                 ? 'ui-btn-secondary border-[var(--accent)]/40 text-[var(--accent-readable)]'
                 : 'ui-btn-secondary'
@@ -300,10 +301,10 @@ export function TopBar({
             onClick={onOpenAccountModal}
             aria-label={user ? `Akun: ${user.name}` : 'Masuk atau buat akun'}
             title={user ? `${user.name} (${user.email})` : 'Masuk / Buat Akun'}
-            className={`relative h-10 rounded-xl ui-btn flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+            className={`relative h-9 sm:h-10 rounded-xl ui-btn flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
               user
-                ? 'px-2.5 gap-2 ui-btn-secondary border-[var(--accent)]/40'
-                : 'w-10 ui-btn-secondary'
+                ? 'w-9 sm:w-auto px-0 sm:px-2.5 sm:gap-2 ui-btn-secondary border-[var(--accent)]/40'
+                : 'w-9 sm:w-10 ui-btn-secondary'
             }`}
           >
             {user ? (

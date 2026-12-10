@@ -104,7 +104,7 @@ export function NotificationsMenu({
         aria-label={`Notifikasi${unreadCount > 0 ? ` (${unreadCount} belum dibaca)` : ''}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        className={`relative w-10 h-10 rounded-xl ui-btn ui-btn-secondary flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+        className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl ui-btn ui-btn-secondary flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
           open ? '!border-[var(--accent)] bg-[var(--accent-soft)]' : ''
         }`}
       >
