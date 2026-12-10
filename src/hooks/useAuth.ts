@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AuthUser, StorageMode } from '../types/barcode';
+import { parseApiJson } from '../utils/apiClient';
 
 interface AuthState {
   user: AuthUser | null;
@@ -36,13 +37,13 @@ export function useAuth() {
         setState((prev) => ({ ...prev, user: null, loading: false }));
         return null;
       }
-      const data = (await res.json()) as {
+      const data = await parseApiJson<{
         authenticated: boolean;
         user: AuthUser | null;
         canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         googleOAuthConfigured?: boolean;
-      };
+      }>(res);
       setState({
         user: data.authenticated ? data.user : null,
         loading: false,
@@ -69,12 +70,12 @@ export function useAuth() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as {
+      const data = await parseApiJson<{
         user?: AuthUser;
         canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.user) {
         throw new Error(data.error || 'Gagal membuat akun baru.');
       }
@@ -99,12 +100,12 @@ export function useAuth() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = (await res.json()) as {
+      const data = await parseApiJson<{
         user?: AuthUser;
         canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.user) {
         throw new Error(data.error || 'Gagal masuk ke akun.');
       }
@@ -126,11 +127,11 @@ export function useAuth() {
       method: 'POST',
       credentials: 'include',
     });
-    const data = (await res.json()) as {
+    const data = await parseApiJson<{
       user?: AuthUser;
       canClaimAdmin?: boolean;
       error?: string;
-    };
+    }>(res);
     if (!res.ok || !data.user) {
       throw new Error(data.error || 'Gagal mengklaim akses Admin.');
     }
@@ -149,7 +150,7 @@ export function useAuth() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
     });
-    const data = (await res.json()) as { user?: AuthUser; error?: string };
+    const data = await parseApiJson<{ user?: AuthUser; error?: string }>(res);
     if (!res.ok || !data.user) {
       throw new Error(data.error || 'Gagal memperbarui nama.');
     }
@@ -176,11 +177,11 @@ export function useAuth() {
       setGooglePending(true);
       try {
         const res = await fetch('/api/auth/google/url', { credentials: 'include' });
-        const data = (await res.json()) as {
+        const data = await parseApiJson<{
           url?: string;
           error?: string;
           code?: string;
-        };
+        }>(res);
 
         if (!res.ok || !data.url) {
           setGooglePending(false);

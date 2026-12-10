@@ -409,7 +409,8 @@ export function AccountModal({
                 </p>
                 <p>
                   Tambahkan <code className="font-mono text-[var(--accent-readable)]">GOOGLE_CLIENT_ID</code> dan{' '}
-                  <code className="font-mono text-[var(--accent-readable)]">GOOGLE_CLIENT_SECRET</code> di Settings &gt; Secrets, lalu daftarkan Redirect URI:
+                  <code className="font-mono text-[var(--accent-readable)]">GOOGLE_CLIENT_SECRET</code> di{' '}
+                  <strong>Cloudflare Worker → Settings → Variables and Secrets</strong> (atau AI Studio Secrets), lalu daftarkan Redirect URI:
                 </p>
                 <div className="flex items-center gap-1.5">
                   <code className="flex-1 truncate px-2 py-1 rounded-lg bg-black/20 font-mono text-[10px]">

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppNotification, AuthUser } from '../types/barcode';
+import { parseApiJson } from '../utils/apiClient';
 
 const STORAGE_KEY = 'gariskode_notifications_v1';
 
@@ -56,7 +57,7 @@ export function useNotifications(user: AuthUser | null) {
     try {
       const res = await fetch('/api/notifications', { credentials: 'include' });
       if (!res.ok) return;
-      const data = (await res.json()) as { items?: AppNotification[] };
+      const data = await parseApiJson<{ items?: AppNotification[] }>(res);
       if (Array.isArray(data.items)) {
         setAccountItems(data.items);
       }
@@ -125,7 +126,7 @@ export function useNotifications(user: AuthUser | null) {
             }),
           });
           if (res.ok) {
-            const data = (await res.json()) as { item?: AppNotification };
+            const data = await parseApiJson<{ item?: AppNotification }>(res);
             if (data.item) {
               setAccountItems((prev) =>
                 prev.map((n) => (n.id === optimistic.id ? data.item! : n))

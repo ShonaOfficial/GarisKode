@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { PublicSiteConfig } from '../types/barcode';
+import { parseApiJson } from '../utils/apiClient';
 
 const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   siteTitle: 'GarisKode — Generator Barcode',
@@ -26,7 +27,7 @@ export function useSiteConfig() {
         setLoaded(true);
         return;
       }
-      const data = (await res.json()) as { config?: PublicSiteConfig };
+      const data = await parseApiJson<{ config?: PublicSiteConfig }>(res);
       if (data.config) {
         setSiteConfig(data.config);
       }

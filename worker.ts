@@ -1,0 +1,1500 @@
+import {
+  DEFAULT_SITE_SETTINGS,
+  applySiteSettingsToHtml,
+  buildAdsTxtOutput,
+  buildRobotsTxtOutput,
+  buildSitemapXmlOutput,
+  toPublicSiteConfig,
+  validateAndNormalizeSiteSettings,
+  type SiteSettingsRecord,
+} from './server/siteSettingsHelpers.ts';
+
+interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  all<T = Record<string, unknown>>(): Promise<{ success?: boolean; results?: T[]; error?: string }>;
+  run(): Promise<{ success?: boolean; error?: string }>;
+}
+
+interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+}
+
+interface AssetsFetcherLike {
+  fetch(input: Request | string): Promise<Response>;
+}
+
+export interface WorkerEnv {
+  ASSETS?: AssetsFetcherLike;
+  DB?: D1DatabaseLike;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_API_TOKEN?: string;
+  CLOUDFLARE_D1_DATABASE_ID?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  SESSION_SECRET?: string;
+  ADMIN_EMAIL?: string;
+  APP_URL?: string;
+}
+
+type UserRole = 'admin' | 'user';
+
+interface StoredUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: 'email' | 'google';
+  googleSub: string | null;
+  passwordHash: string | null;
+  role: UserRole;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface PublicUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: 'email' | 'google';
+  role: UserRole;
+  createdAt: string;
+}
+
+const SESSION_COOKIE_NAME = 'oauth_session';
+const TX_COOKIE_NAME = 'oauth_tx';
+const SESSION_TTL_SEC = 7 * 24 * 60 * 60;
+const TX_TTL_SEC = 10 * 60;
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const UUID_REGEX = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const ACCOUNT_ID_REGEX = /^[0-9a-f]{32}$/i;
+
+const GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const GOOGLE_USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+let schemaReadyForKey: string | null = null;
+let cachedResolvedDbKey: string | null = null;
+let cachedResolvedDbUuid: string | null = null;
+let cachedSigningSecret: string | null = null;
+
+function cleanSecret(raw: string | undefined): string {
+  const trimmed = (raw || '').trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (str.length % 4)) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function randomHex(byteCount = 16): string {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
+}
+
+function randomBase64Url(byteCount = 32): string {
+  const bytes = new Uint8Array(byteCount);
+  crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function sha256Base64Url(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
+  return toBase64Url(new Uint8Array(digest));
+}
+
+async function hashPassword(password: string): Promise<string> {
+  const saltBytes = new Uint8Array(16);
+  crypto.getRandomValues(saltBytes);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: saltBytes, iterations: 100_000, hash: 'SHA-256' },
+    key,
+    256
+  );
+  return `pbkdf2$100000$${bytesToHex(saltBytes)}$${bytesToHex(new Uint8Array(bits))}`;
+}
+
+async function verifyPassword(password: string, storedHash: string | null): Promise<boolean> {
+  if (!storedHash || !storedHash.startsWith('pbkdf2$')) return false;
+  const parts = storedHash.split('$');
+  if (parts.length !== 4) return false;
+  const iterations = Number(parts[1]);
+  const saltHex = parts[2];
+  const expectedHex = parts[3];
+  if (!Number.isFinite(iterations) || iterations < 10_000 || !saltHex || !expectedHex) {
+    return false;
+  }
+  try {
+    const saltBytes = hexToBytes(saltHex);
+    const key = await crypto.subtle.importKey(
+      'raw',
+      textEncoder.encode(password),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: saltBytes as unknown as BufferSource, iterations, hash: 'SHA-256' },
+      key,
+      256
+    );
+    const actualHex = bytesToHex(new Uint8Array(bits));
+    return timingSafeEqualStr(actualHex, expectedHex.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+class D1WorkerConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'D1WorkerConfigError';
+  }
+}
+
+function getRestD1Config(env: WorkerEnv): { accountId: string; apiToken: string; databaseId: string } | null {
+  const rawAccount = cleanSecret(env.CLOUDFLARE_ACCOUNT_ID);
+  const apiToken = cleanSecret(env.CLOUDFLARE_API_TOKEN);
+  const rawDatabase = cleanSecret(env.CLOUDFLARE_D1_DATABASE_ID);
+  if (!rawAccount || !apiToken || !rawDatabase) return null;
+  const accountHexMatch = rawAccount.match(/\b([0-9a-f]{32})\b/i);
+  const accountId = accountHexMatch ? accountHexMatch[1] : rawAccount;
+  return { accountId, apiToken, databaseId: rawDatabase };
+}
+
+function isD1Ready(env: WorkerEnv): boolean {
+  return Boolean(env.DB || getRestD1Config(env));
+}
+
+async function resolveD1Uuid(cfg: { accountId: string; apiToken: string; databaseId: string }): Promise<string> {
+  const uuidMatch = cfg.databaseId.match(UUID_REGEX);
+  if (uuidMatch) return uuidMatch[0];
+
+  if (UUID_REGEX.test(cfg.accountId) && ACCOUNT_ID_REGEX.test(cfg.databaseId)) {
+    throw new D1WorkerConfigError(
+      'Nilai CLOUDFLARE_ACCOUNT_ID dan CLOUDFLARE_D1_DATABASE_ID tertukar di Worker Variables/Secrets.'
+    );
+  }
+  if (ACCOUNT_ID_REGEX.test(cfg.databaseId) && cfg.databaseId.toLowerCase() === cfg.accountId.toLowerCase()) {
+    throw new D1WorkerConfigError(
+      'CLOUDFLARE_D1_DATABASE_ID berisi Account ID. Ganti dengan UUID Database ID D1.'
+    );
+  }
+
+  const cacheKey = `${cfg.accountId}:${cfg.databaseId}`;
+  if (cachedResolvedDbKey === cacheKey && cachedResolvedDbUuid) {
+    return cachedResolvedDbUuid;
+  }
+
+  const listUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+    cfg.accountId
+  )}/d1/database?name=${encodeURIComponent(cfg.databaseId)}`;
+
+  const listResp = await fetch(listUrl, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${cfg.apiToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+
+  const listData = (await listResp.json().catch(() => ({}))) as {
+    success?: boolean;
+    errors?: Array<{ message?: string }>;
+    result?: Array<{ uuid?: string; name?: string }>;
+  };
+
+  if (!listResp.ok || listData.success === false) {
+    const apiErr = listData.errors?.[0]?.message || `HTTP ${listResp.status}`;
+    throw new D1WorkerConfigError(
+      `CLOUDFLARE_D1_DATABASE_ID ("${cfg.databaseId}") tidak valid dan gagal dicari via Cloudflare API (${apiErr}).`
+    );
+  }
+
+  const exactMatch =
+    listData.result?.find((db) => db.name?.toLowerCase() === cfg.databaseId.toLowerCase() && db.uuid) ??
+    (listData.result?.length === 1 ? listData.result[0] : undefined);
+
+  if (exactMatch?.uuid && UUID_REGEX.test(exactMatch.uuid)) {
+    cachedResolvedDbKey = cacheKey;
+    cachedResolvedDbUuid = exactMatch.uuid;
+    return exactMatch.uuid;
+  }
+
+  throw new D1WorkerConfigError(
+    `CLOUDFLARE_D1_DATABASE_ID ("${cfg.databaseId}") bukan UUID yang valid dan database tidak ditemukan.`
+  );
+}
+
+async function runD1<T = Record<string, unknown>>(
+  env: WorkerEnv,
+  sql: string,
+  params: (string | number | null)[] = []
+): Promise<T[]> {
+  if (env.DB) {
+    const stmt = env.DB.prepare(sql);
+    const bound = params.length > 0 ? stmt.bind(...params) : stmt;
+    const res = await bound.all<T>();
+    if (res.success === false) {
+      throw new Error(res.error || 'D1 binding query failed');
+    }
+    return res.results ?? [];
+  }
+
+  const cfg = getRestD1Config(env);
+  if (!cfg) {
+    throw new D1WorkerConfigError(
+      'Database D1 belum terhubung di Cloudflare Worker. Tambahkan D1 Binding bernama "DB" atau isi Secrets CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, dan CLOUDFLARE_D1_DATABASE_ID di pengaturan Worker.'
+    );
+  }
+
+  const uuid = await resolveD1Uuid(cfg);
+  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(
+    cfg.accountId
+  )}/d1/database/${encodeURIComponent(uuid)}/query`;
+
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ sql, params }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    success?: boolean;
+    errors?: Array<{ message?: string }>;
+    result?: Array<{ success?: boolean; results?: T[]; error?: string }>;
+  };
+
+  if (!response.ok || !payload.success) {
+    const firstError = payload.errors?.[0]?.message || `Cloudflare D1 HTTP ${response.status}`;
+    if (firstError.toLowerCase().includes('invalid uuid')) {
+      throw new D1WorkerConfigError(
+        'CLOUDFLARE_D1_DATABASE_ID tidak valid (harus berupa UUID dengan tanda hubung "-").'
+      );
+    }
+    throw new Error(firstError);
+  }
+
+  const firstStatement = payload.result?.[0];
+  if (firstStatement && firstStatement.success === false) {
+    throw new Error(firstStatement.error || 'D1 statement failed');
+  }
+  return firstStatement?.results ?? [];
+}
+
+async function ensureSchema(env: WorkerEnv): Promise<void> {
+  if (!isD1Ready(env)) return;
+  const key = env.DB ? 'binding' : cleanSecret(env.CLOUDFLARE_D1_DATABASE_ID);
+  if (schemaReadyForKey === key) return;
+
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      avatar_url TEXT,
+      provider TEXT NOT NULL DEFAULT 'email',
+      google_sub TEXT UNIQUE,
+      password_hash TEXT,
+      role TEXT NOT NULL DEFAULT 'user',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )`
+  );
+  try {
+    await runD1(env, `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'`);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+    if (!msg.includes('duplicate column')) throw err;
+  }
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS site_settings (
+      id TEXT PRIMARY KEY,
+      settings_json TEXT NOT NULL,
+      updated_by TEXT,
+      updated_at TEXT NOT NULL
+    )`
+  );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      tone TEXT NOT NULL DEFAULT 'info',
+      category TEXT NOT NULL DEFAULT 'system',
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    )`
+  );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS saved_barcodes (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      label TEXT NOT NULL,
+      config_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`
+  );
+  schemaReadyForKey = key;
+}
+
+async function getSigningSecret(env: WorkerEnv): Promise<string> {
+  const fromEnv = cleanSecret(env.SESSION_SECRET);
+  if (fromEnv.length >= 16) return fromEnv;
+  if (cachedSigningSecret) return cachedSigningSecret;
+
+  await ensureSchema(env);
+  const rows = await runD1<{ settings_json: string }>(
+    env,
+    'SELECT settings_json FROM site_settings WHERE id = ? LIMIT 1',
+    ['__session_secret']
+  );
+  if (rows[0]?.settings_json) {
+    cachedSigningSecret = rows[0].settings_json;
+    return cachedSigningSecret;
+  }
+
+  const generated = randomHex(32);
+  await runD1(
+    env,
+    `INSERT OR IGNORE INTO site_settings (id, settings_json, updated_by, updated_at)
+     VALUES (?, ?, ?, ?)`,
+    ['__session_secret', generated, 'system', new Date().toISOString()]
+  );
+  const verifyRows = await runD1<{ settings_json: string }>(
+    env,
+    'SELECT settings_json FROM site_settings WHERE id = ? LIMIT 1',
+    ['__session_secret']
+  );
+  cachedSigningSecret = verifyRows[0]?.settings_json || generated;
+  return cachedSigningSecret;
+}
+
+async function signPayload(secret: string, payloadObj: unknown): Promise<string> {
+  const payloadB64 = toBase64Url(textEncoder.encode(JSON.stringify(payloadObj)));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, textEncoder.encode(payloadB64));
+  return `${payloadB64}.${toBase64Url(new Uint8Array(sig))}`;
+}
+
+async function verifySignedPayload<T>(secret: string, token: string | undefined): Promise<T | null> {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      textEncoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = fromBase64Url(sigB64);
+    const ok = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes as unknown as BufferSource,
+      textEncoder.encode(payloadB64)
+    );
+    if (!ok) return null;
+    const parsed = JSON.parse(textDecoder.decode(fromBase64Url(payloadB64))) as T & { exp?: number };
+    if (typeof parsed.exp === 'number' && parsed.exp <= Date.now()) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.get('cookie') || '';
+  const map: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (key) {
+      try {
+        map[key] = decodeURIComponent(val);
+      } catch {
+        map[key] = val;
+      }
+    }
+  }
+  return map;
+}
+
+function buildCookieHeader(
+  name: string,
+  value: string,
+  options: { maxAge?: number; path?: string } = {}
+): string {
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    `Path=${options.path || '/'}`,
+    'HttpOnly',
+    'Secure',
+    'SameSite=None',
+  ];
+  if (typeof options.maxAge === 'number') {
+    parts.push(`Max-Age=${options.maxAge}`);
+  }
+  return parts.join('; ');
+}
+
+function getAdminEmails(env: WorkerEnv): string[] {
+  const raw = cleanSecret(env.ADMIN_EMAIL);
+  if (!raw) return [];
+  return raw
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function isEnvAdmin(env: WorkerEnv, email: string): boolean {
+  return getAdminEmails(env).includes(email.trim().toLowerCase());
+}
+
+function effectiveRole(env: WorkerEnv, user: Pick<StoredUser, 'email' | 'role'>): UserRole {
+  if (isEnvAdmin(env, user.email)) return 'admin';
+  return user.role === 'admin' ? 'admin' : 'user';
+}
+
+function toPublicUser(env: WorkerEnv, user: StoredUser): PublicUser {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    avatarUrl: user.avatarUrl,
+    provider: user.provider,
+    role: effectiveRole(env, user),
+    createdAt: user.createdAt,
+  };
+}
+
+interface D1UserRow {
+  id: string;
+  email: string;
+  name: string;
+  avatar_url: string | null;
+  provider: string;
+  google_sub: string | null;
+  password_hash: string | null;
+  role?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapUser(row: D1UserRow): StoredUser {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    avatarUrl: row.avatar_url ?? null,
+    provider: row.provider === 'google' ? 'google' : 'email',
+    googleSub: row.google_sub ?? null,
+    passwordHash: row.password_hash ?? null,
+    role: row.role === 'admin' ? 'admin' : 'user',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function findUserByEmail(env: WorkerEnv, email: string): Promise<StoredUser | null> {
+  await ensureSchema(env);
+  const rows = await runD1<D1UserRow>(
+    env,
+    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE email = ? LIMIT 1',
+    [email.trim().toLowerCase()]
+  );
+  return rows[0] ? mapUser(rows[0]) : null;
+}
+
+async function findUserById(env: WorkerEnv, id: string): Promise<StoredUser | null> {
+  await ensureSchema(env);
+  const rows = await runD1<D1UserRow>(
+    env,
+    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
+    [id]
+  );
+  return rows[0] ? mapUser(rows[0]) : null;
+}
+
+async function findUserByGoogleSub(env: WorkerEnv, sub: string): Promise<StoredUser | null> {
+  await ensureSchema(env);
+  const rows = await runD1<D1UserRow>(
+    env,
+    'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users WHERE google_sub = ? LIMIT 1',
+    [sub]
+  );
+  return rows[0] ? mapUser(rows[0]) : null;
+}
+
+async function countAdmins(env: WorkerEnv): Promise<number> {
+  await ensureSchema(env);
+  const envAdmins = getAdminEmails(env);
+  const rows = await runD1<{ email: string; role: string }>(env, 'SELECT email, role FROM users');
+  return rows.filter((r) => r.role === 'admin' || envAdmins.includes(r.email.trim().toLowerCase()))
+    .length;
+}
+
+async function canClaimFirstAdmin(env: WorkerEnv): Promise<boolean> {
+  if (getAdminEmails(env).length > 0) return false;
+  return (await countAdmins(env)) === 0;
+}
+
+async function createNotification(
+  env: WorkerEnv,
+  userId: string,
+  input: {
+    title: string;
+    message: string;
+    tone: 'success' | 'error' | 'info';
+    category: 'export' | 'scanner' | 'dynamic' | 'account' | 'system';
+  }
+) {
+  await ensureSchema(env);
+  const item = {
+    id: `ntf_${crypto.randomUUID()}`,
+    title: input.title.trim().slice(0, 80),
+    message: input.message.trim().slice(0, 260),
+    tone: input.tone,
+    category: input.category,
+    read: false,
+    createdAt: new Date().toISOString(),
+  };
+  await runD1(
+    env,
+    `INSERT INTO notifications (id, user_id, title, message, tone, category, is_read, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [item.id, userId, item.title, item.message, item.tone, item.category, 0, item.createdAt]
+  );
+  return item;
+}
+
+async function loadSiteSettings(env: WorkerEnv): Promise<SiteSettingsRecord> {
+  if (!isD1Ready(env)) return { ...DEFAULT_SITE_SETTINGS };
+  try {
+    await ensureSchema(env);
+    const rows = await runD1<{ settings_json: string; updated_by: string | null; updated_at: string }>(
+      env,
+      'SELECT settings_json, updated_by, updated_at FROM site_settings WHERE id = ? LIMIT 1',
+      ['default']
+    );
+    if (!rows[0]?.settings_json) return { ...DEFAULT_SITE_SETTINGS };
+    const parsed = JSON.parse(rows[0].settings_json) as Partial<SiteSettingsRecord>;
+    return {
+      ...DEFAULT_SITE_SETTINGS,
+      ...parsed,
+      updatedBy: rows[0].updated_by ?? parsed.updatedBy ?? null,
+      updatedAt: rows[0].updated_at ?? parsed.updatedAt ?? DEFAULT_SITE_SETTINGS.updatedAt,
+    };
+  } catch {
+    return { ...DEFAULT_SITE_SETTINGS };
+  }
+}
+
+function jsonResponse(data: unknown, status = 200, extraHeaders?: Headers): Response {
+  const headers = new Headers(extraHeaders);
+  headers.set('Content-Type', 'application/json; charset=utf-8');
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function isAllowedOrigin(req: Request, env: WorkerEnv): boolean {
+  const origin = req.headers.get('origin');
+  if (!origin) return false;
+  const reqOrigin = new URL(req.url).origin;
+  if (origin === reqOrigin) return true;
+  const appUrl = cleanSecret(env.APP_URL);
+  if (appUrl && appUrl !== 'MY_APP_URL') {
+    try {
+      return origin === new URL(appUrl).origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function readJsonBody(req: Request): Promise<Record<string, unknown>> {
+  try {
+    const parsed = await req.json();
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+async function resolveSessionUser(req: Request, env: WorkerEnv): Promise<StoredUser | null> {
+  if (!isD1Ready(env)) return null;
+  const cookies = parseCookies(req);
+  const rawToken = cookies[SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+  const secret = await getSigningSecret(env);
+  const payload = await verifySignedPayload<{ uid?: string; exp?: number }>(secret, rawToken);
+  if (!payload?.uid) return null;
+  return findUserById(env, payload.uid);
+}
+
+function renderOAuthPopupHtml(success: boolean, errorMessage?: string): string {
+  const payload = success
+    ? { type: 'OAUTH_AUTH_SUCCESS' }
+    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Autentikasi gagal' };
+  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
+  const statusText = success
+    ? 'Autentikasi berhasil. Jendela ini akan tertutup otomatis.'
+    : 'Autentikasi gagal. Anda dapat menutup jendela ini dan mencoba lagi.';
+
+  return `<!doctype html>
+<html lang="id">
+  <head><meta charset="utf-8" /><title>Autentikasi Google — GarisKode</title></head>
+  <body style="font-family: system-ui, sans-serif; padding: 24px; background: #0a0e1a; color: #f8fafc;">
+    <script>
+      (function () {
+        var msg = ${safeJson};
+        if (window.opener) {
+          window.opener.postMessage(msg, window.location.origin);
+          window.close();
+        } else {
+          window.location.href = '/';
+        }
+      })();
+    </script>
+    <p>${statusText}</p>
+  </body>
+</html>`;
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
+    const pathname = url.pathname;
+    const method = request.method.toUpperCase();
+
+    // Webmaster public endpoints
+    if (method === 'GET' && pathname === '/ads.txt') {
+      const settings = await loadSiteSettings(env);
+      return new Response(buildAdsTxtOutput(settings), {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+
+    if (method === 'GET' && pathname === '/robots.txt') {
+      const settings = await loadSiteSettings(env);
+      return new Response(buildRobotsTxtOutput(settings, url.origin), {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+
+    if (method === 'GET' && pathname === '/sitemap.xml') {
+      const settings = await loadSiteSettings(env);
+      return new Response(buildSitemapXmlOutput(settings, url.origin), {
+        status: 200,
+        headers: { 'Content-Type': 'application/xml; charset=utf-8' },
+      });
+    }
+
+    // Public site configuration
+    if (method === 'GET' && pathname === '/api/site-config') {
+      const settings = await loadSiteSettings(env);
+      return jsonResponse({ config: toPublicSiteConfig(settings) });
+    }
+
+    // Auth & API routing
+    if (pathname.startsWith('/api/') || pathname === '/auth/callback' || pathname === '/auth/callback/') {
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && pathname.startsWith('/api/')) {
+        if (!isAllowedOrigin(request, env)) {
+          return jsonResponse({ error: 'Origin permintaan tidak diizinkan.' }, 403);
+        }
+      }
+
+      const googleConfigured = Boolean(
+        cleanSecret(env.GOOGLE_CLIENT_ID) && cleanSecret(env.GOOGLE_CLIENT_SECRET)
+      );
+
+      try {
+        if (method === 'GET' && pathname === '/api/auth/me') {
+          const user = await resolveSessionUser(request, env);
+          let claimable = false;
+          if (isD1Ready(env)) {
+            try {
+              claimable = await canClaimFirstAdmin(env);
+            } catch {
+              claimable = false;
+            }
+          }
+          return jsonResponse({
+            authenticated: Boolean(user),
+            user: user ? toPublicUser(env, user) : null,
+            canClaimAdmin: claimable,
+            storageMode: isD1Ready(env) ? 'cloudflare-d1' : 'local-server',
+            googleOAuthConfigured: googleConfigured,
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/register') {
+          const body = await readJsonBody(request);
+          const name = typeof body.name === 'string' ? body.name.trim() : '';
+          const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+          const password = typeof body.password === 'string' ? body.password : '';
+
+          if (name.length < 2 || name.length > 60) {
+            return jsonResponse({ error: 'Nama lengkap harus 2 sampai 60 karakter.' }, 400);
+          }
+          if (!EMAIL_REGEX.test(email) || email.length > 120) {
+            return jsonResponse({ error: 'Format alamat email tidak valid.' }, 400);
+          }
+          if (password.length < 8 || password.length > 128) {
+            return jsonResponse({ error: 'Kata sandi minimal 8 karakter.' }, 400);
+          }
+
+          const existing = await findUserByEmail(env, email);
+          if (existing) {
+            return jsonResponse(
+              {
+                error:
+                  existing.provider === 'google' && !existing.passwordHash
+                    ? 'Email ini sudah terdaftar via Google. Silakan masuk dengan Google.'
+                    : 'Email sudah terdaftar. Silakan masuk ke akun Anda.',
+              },
+              409
+            );
+          }
+
+          const now = new Date().toISOString();
+          const newUser: StoredUser = {
+            id: `usr_${crypto.randomUUID()}`,
+            email,
+            name,
+            avatarUrl: null,
+            provider: 'email',
+            googleSub: null,
+            passwordHash: await hashPassword(password),
+            role: isEnvAdmin(env, email) ? 'admin' : 'user',
+            createdAt: now,
+            updatedAt: now,
+          };
+
+          await ensureSchema(env);
+          await runD1(
+            env,
+            `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              newUser.id,
+              newUser.email,
+              newUser.name,
+              newUser.avatarUrl,
+              newUser.provider,
+              newUser.googleSub,
+              newUser.passwordHash,
+              newUser.role,
+              newUser.createdAt,
+              newUser.updatedAt,
+            ]
+          );
+
+          await createNotification(env, newUser.id, {
+            title: 'Akun GarisKode Dibuat',
+            message: `Selamat datang, ${newUser.name}! Akun Anda telah aktif di Cloudflare D1.`,
+            tone: 'success',
+            category: 'account',
+          });
+
+          const secret = await getSigningSecret(env);
+          const sessionToken = await signPayload(secret, {
+            uid: newUser.id,
+            exp: Date.now() + SESSION_TTL_SEC * 1000,
+          });
+          const headers = new Headers();
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(SESSION_COOKIE_NAME, sessionToken, { maxAge: SESSION_TTL_SEC })
+          );
+
+          return jsonResponse(
+            {
+              user: toPublicUser(env, newUser),
+              canClaimAdmin: await canClaimFirstAdmin(env),
+              storageMode: 'cloudflare-d1',
+            },
+            201,
+            headers
+          );
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/login') {
+          const body = await readJsonBody(request);
+          const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+          const password = typeof body.password === 'string' ? body.password : '';
+
+          if (!EMAIL_REGEX.test(email) || !password) {
+            return jsonResponse({ error: 'Masukkan email dan kata sandi yang valid.' }, 400);
+          }
+
+          const user = await findUserByEmail(env, email);
+          if (!user) {
+            return jsonResponse({ error: 'Email atau kata sandi salah.' }, 401);
+          }
+          if (!user.passwordHash) {
+            return jsonResponse(
+              { error: 'Akun ini terdaftar menggunakan Google. Silakan klik Masuk dengan Google.' },
+              400
+            );
+          }
+          const valid = await verifyPassword(password, user.passwordHash);
+          if (!valid) {
+            return jsonResponse({ error: 'Email atau kata sandi salah.' }, 401);
+          }
+
+          await createNotification(env, user.id, {
+            title: 'Berhasil Masuk',
+            message: `Anda masuk kembali sebagai ${user.email}.`,
+            tone: 'info',
+            category: 'account',
+          });
+
+          const secret = await getSigningSecret(env);
+          const sessionToken = await signPayload(secret, {
+            uid: user.id,
+            exp: Date.now() + SESSION_TTL_SEC * 1000,
+          });
+          const headers = new Headers();
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(SESSION_COOKIE_NAME, sessionToken, { maxAge: SESSION_TTL_SEC })
+          );
+
+          return jsonResponse(
+            {
+              user: toPublicUser(env, user),
+              canClaimAdmin: await canClaimFirstAdmin(env),
+              storageMode: 'cloudflare-d1',
+            },
+            200,
+            headers
+          );
+        }
+
+        if (method === 'PATCH' && pathname === '/api/auth/profile') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          const body = await readJsonBody(request);
+          const name = typeof body.name === 'string' ? body.name.trim() : '';
+          if (name.length < 2 || name.length > 60) {
+            return jsonResponse({ error: 'Nama lengkap harus 2 sampai 60 karakter.' }, 400);
+          }
+          const now = new Date().toISOString();
+          await runD1(env, 'UPDATE users SET name = ?, updated_at = ? WHERE id = ?', [
+            name,
+            now,
+            user.id,
+          ]);
+          const updated = await findUserById(env, user.id);
+          if (!updated) return jsonResponse({ error: 'Akun tidak ditemukan.' }, 404);
+          return jsonResponse({ user: toPublicUser(env, updated) });
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/logout') {
+          const headers = new Headers();
+          headers.append('Set-Cookie', buildCookieHeader(SESSION_COOKIE_NAME, '', { maxAge: 0 }));
+          return jsonResponse({ ok: true }, 200, headers);
+        }
+
+        if (method === 'GET' && pathname === '/api/auth/google/url') {
+          const clientId = cleanSecret(env.GOOGLE_CLIENT_ID);
+          const clientSecret = cleanSecret(env.GOOGLE_CLIENT_SECRET);
+          if (!clientId || !clientSecret) {
+            return jsonResponse(
+              {
+                code: 'GOOGLE_OAUTH_NOT_CONFIGURED',
+                error:
+                  'GOOGLE_CLIENT_ID dan GOOGLE_CLIENT_SECRET belum diisi di Cloudflare Worker Secrets.',
+              },
+              400
+            );
+          }
+
+          const state = randomHex(24);
+          const codeVerifier = randomBase64Url(32);
+          const codeChallenge = await sha256Base64Url(codeVerifier);
+          const secret = await getSigningSecret(env);
+          const txToken = await signPayload(secret, {
+            state,
+            cv: codeVerifier,
+            exp: Date.now() + TX_TTL_SEC * 1000,
+          });
+
+          const redirectUri = `${url.origin}/auth/callback`;
+          const params = new URLSearchParams({
+            client_id: clientId,
+            redirect_uri: redirectUri,
+            response_type: 'code',
+            scope: 'openid email profile',
+            state,
+            code_challenge: codeChallenge,
+            code_challenge_method: 'S256',
+            prompt: 'select_account',
+          });
+
+          const headers = new Headers();
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(TX_COOKIE_NAME, txToken, {
+              maxAge: TX_TTL_SEC,
+              path: '/auth/callback',
+            })
+          );
+          return jsonResponse(
+            { url: `${GOOGLE_AUTHORIZE_URL}?${params.toString()}` },
+            200,
+            headers
+          );
+        }
+
+        if (method === 'GET' && (pathname === '/auth/callback' || pathname === '/auth/callback/')) {
+          const errorParam = url.searchParams.get('error');
+          const code = url.searchParams.get('code');
+          const state = url.searchParams.get('state');
+          const cookies = parseCookies(request);
+          const txToken = cookies[TX_COOKIE_NAME];
+
+          const clearTxHeader = buildCookieHeader(TX_COOKIE_NAME, '', {
+            maxAge: 0,
+            path: '/auth/callback',
+          });
+
+          const secret = await getSigningSecret(env);
+          const tx = await verifySignedPayload<{ state?: string; cv?: string; exp?: number }>(
+            secret,
+            txToken
+          );
+
+          if (errorParam || !code || !state || !tx?.state || !tx.cv || !timingSafeEqualStr(state, tx.state)) {
+            const headers = new Headers({ 'Content-Type': 'text/html; charset=utf-8' });
+            headers.append('Set-Cookie', clearTxHeader);
+            return new Response(
+              renderOAuthPopupHtml(false, errorParam || 'State OAuth tidak valid atau kedaluwarsa.'),
+              { status: 400, headers }
+            );
+          }
+
+          const clientId = cleanSecret(env.GOOGLE_CLIENT_ID);
+          const clientSecret = cleanSecret(env.GOOGLE_CLIENT_SECRET);
+          const redirectUri = `${url.origin}/auth/callback`;
+
+          const tokenResp = await fetch(GOOGLE_TOKEN_URL, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: new URLSearchParams({
+              grant_type: 'authorization_code',
+              client_id: clientId,
+              client_secret: clientSecret,
+              code,
+              code_verifier: tx.cv,
+              redirect_uri: redirectUri,
+            }),
+          });
+
+          const tokenData = (await tokenResp.json()) as {
+            access_token?: string;
+            error?: string;
+            error_description?: string;
+          };
+          if (!tokenResp.ok || !tokenData.access_token) {
+            throw new Error(tokenData.error_description || tokenData.error || 'Gagal menukar token Google');
+          }
+
+          const userInfoResp = await fetch(GOOGLE_USERINFO_URL, {
+            headers: { Authorization: `Bearer ${tokenData.access_token}` },
+          });
+          const profile = (await userInfoResp.json()) as {
+            sub?: string;
+            email?: string;
+            name?: string;
+            picture?: string;
+          };
+          if (!userInfoResp.ok || !profile.sub || !profile.email) {
+            throw new Error('Gagal membaca profil akun Google.');
+          }
+
+          const cleanEmail = profile.email.trim().toLowerCase();
+          const now = new Date().toISOString();
+          const existing =
+            (await findUserByGoogleSub(env, profile.sub)) ?? (await findUserByEmail(env, cleanEmail));
+
+          let user: StoredUser;
+          let isNew = false;
+
+          if (existing) {
+            const nextRole: UserRole =
+              isEnvAdmin(env, cleanEmail) || existing.role === 'admin' ? 'admin' : 'user';
+            user = {
+              ...existing,
+              name: (profile.name || '').trim() || existing.name,
+              avatarUrl: profile.picture ?? existing.avatarUrl,
+              googleSub: profile.sub,
+              role: nextRole,
+              updatedAt: now,
+            };
+            await runD1(
+              env,
+              'UPDATE users SET name = ?, avatar_url = ?, google_sub = ?, role = ?, updated_at = ? WHERE id = ?',
+              [user.name, user.avatarUrl, user.googleSub, user.role, user.updatedAt, user.id]
+            );
+          } else {
+            isNew = true;
+            user = {
+              id: `usr_${crypto.randomUUID()}`,
+              email: cleanEmail,
+              name: (profile.name || '').trim() || cleanEmail.split('@')[0],
+              avatarUrl: profile.picture ?? null,
+              provider: 'google',
+              googleSub: profile.sub,
+              passwordHash: null,
+              role: isEnvAdmin(env, cleanEmail) ? 'admin' : 'user',
+              createdAt: now,
+              updatedAt: now,
+            };
+            await runD1(
+              env,
+              `INSERT INTO users (id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                user.id,
+                user.email,
+                user.name,
+                user.avatarUrl,
+                user.provider,
+                user.googleSub,
+                user.passwordHash,
+                user.role,
+                user.createdAt,
+                user.updatedAt,
+              ]
+            );
+          }
+
+          await createNotification(env, user.id, {
+            title: isNew ? 'Akun Google Terhubung' : 'Masuk via Google',
+            message: isNew
+              ? `Selamat datang, ${user.name}! Akun Google Anda telah terdaftar.`
+              : `Anda masuk dengan akun Google (${user.email}).`,
+            tone: 'success',
+            category: 'account',
+          });
+
+          const sessionToken = await signPayload(secret, {
+            uid: user.id,
+            exp: Date.now() + SESSION_TTL_SEC * 1000,
+          });
+          const headers = new Headers({ 'Content-Type': 'text/html; charset=utf-8' });
+          headers.append('Set-Cookie', clearTxHeader);
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(SESSION_COOKIE_NAME, sessionToken, { maxAge: SESSION_TTL_SEC })
+          );
+          return new Response(renderOAuthPopupHtml(true), { status: 200, headers });
+        }
+
+        // Notifications
+        if (method === 'GET' && pathname === '/api/notifications') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const rows = await runD1<{
+            id: string;
+            title: string;
+            message: string;
+            tone: string;
+            category: string;
+            is_read: number;
+            created_at: string;
+          }>(
+            env,
+            'SELECT id, title, message, tone, category, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 40',
+            [user.id]
+          );
+          return jsonResponse({
+            items: rows.map((r) => ({
+              id: r.id,
+              title: r.title,
+              message: r.message,
+              tone: r.tone === 'success' || r.tone === 'error' ? r.tone : 'info',
+              category: r.category || 'system',
+              read: Boolean(r.is_read),
+              createdAt: r.created_at,
+            })),
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/notifications') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const body = await readJsonBody(request);
+          const title = typeof body.title === 'string' ? body.title.trim() : '';
+          const message = typeof body.message === 'string' ? body.message.trim() : '';
+          if (!title || !message) {
+            return jsonResponse({ error: 'Judul dan pesan notifikasi wajib diisi.' }, 400);
+          }
+          const tone =
+            body.tone === 'success' || body.tone === 'error' || body.tone === 'info'
+              ? body.tone
+              : 'info';
+          const category =
+            body.category === 'export' ||
+            body.category === 'scanner' ||
+            body.category === 'dynamic' ||
+            body.category === 'account' ||
+            body.category === 'system'
+              ? body.category
+              : 'system';
+          const item = await createNotification(env, user.id, { title, message, tone, category });
+          return jsonResponse({ item }, 201);
+        }
+
+        if (method === 'PATCH' && pathname === '/api/notifications/read-all') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          await runD1(
+            env,
+            'UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0',
+            [user.id]
+          );
+          return jsonResponse({ ok: true });
+        }
+
+        if (method === 'PATCH' && pathname.startsWith('/api/notifications/') && pathname.endsWith('/read')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const id = decodeURIComponent(
+            pathname.slice('/api/notifications/'.length, -'/read'.length)
+          );
+          if (!id) return jsonResponse({ error: 'ID notifikasi tidak valid.' }, 400);
+          await runD1(env, 'UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [
+            id,
+            user.id,
+          ]);
+          return jsonResponse({ ok: true });
+        }
+
+        if (method === 'DELETE' && pathname === '/api/notifications') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          await runD1(env, 'DELETE FROM notifications WHERE user_id = ?', [user.id]);
+          return jsonResponse({ ok: true });
+        }
+
+        // User barcode history
+        if (method === 'GET' && pathname === '/api/user-data/history') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const rows = await runD1<{
+            id: string;
+            label: string;
+            config_json: string;
+            created_at: string;
+          }>(
+            env,
+            'SELECT id, label, config_json, created_at FROM saved_barcodes WHERE user_id = ? ORDER BY created_at DESC LIMIT 60',
+            [user.id]
+          );
+          const items = rows
+            .map((r) => {
+              try {
+                return {
+                  id: r.id,
+                  label: r.label,
+                  createdAt: r.created_at,
+                  config: JSON.parse(r.config_json) as Record<string, unknown>,
+                };
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean);
+          return jsonResponse({ items });
+        }
+
+        if (method === 'POST' && pathname === '/api/user-data/history') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const body = await readJsonBody(request);
+          const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `saved-${Date.now()}`;
+          const label =
+            typeof body.label === 'string' && body.label.trim()
+              ? body.label.trim().slice(0, 80)
+              : 'Desain Tanpa Nama';
+          const createdAt =
+            typeof body.createdAt === 'string' && body.createdAt.trim()
+              ? body.createdAt.trim()
+              : new Date().toISOString();
+          if (!body.config || typeof body.config !== 'object') {
+            return jsonResponse({ error: 'Konfigurasi barcode tidak valid.' }, 400);
+          }
+          const configJson = JSON.stringify(body.config);
+          if (configJson.length > 260_000) {
+            return jsonResponse({ error: 'Ukuran desain terlalu besar.' }, 413);
+          }
+          await runD1(
+            env,
+            `INSERT OR REPLACE INTO saved_barcodes (id, user_id, label, config_json, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+            [id, user.id, label, configJson, createdAt]
+          );
+          return jsonResponse({ ok: true }, 201);
+        }
+
+        if (method === 'DELETE' && pathname === '/api/user-data/history') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          await runD1(env, 'DELETE FROM saved_barcodes WHERE user_id = ?', [user.id]);
+          return jsonResponse({ ok: true });
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/user-data/history/')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const id = decodeURIComponent(pathname.slice('/api/user-data/history/'.length));
+          if (!id) return jsonResponse({ error: 'ID item tidak valid.' }, 400);
+          await runD1(env, 'DELETE FROM saved_barcodes WHERE id = ? AND user_id = ?', [id, user.id]);
+          return jsonResponse({ ok: true });
+        }
+
+        // Admin Claim & Settings
+        if (method === 'POST' && pathname === '/api/admin/claim') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk akun terlebih dahulu untuk mengklaim Admin.' },
+              401
+            );
+          }
+          if (effectiveRole(env, user) === 'admin') {
+            return jsonResponse({ user: toPublicUser(env, user), canClaimAdmin: false });
+          }
+          if (!(await canClaimFirstAdmin(env))) {
+            return jsonResponse(
+              { error: 'Akses Admin utama sudah diklaim atau dikunci lewat ADMIN_EMAIL.' },
+              403
+            );
+          }
+          const now = new Date().toISOString();
+          await runD1(env, 'UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [
+            'admin',
+            now,
+            user.id,
+          ]);
+          const promoted = await findUserById(env, user.id);
+          if (!promoted) return jsonResponse({ error: 'Akun tidak ditemukan.' }, 404);
+          await createNotification(env, promoted.id, {
+            title: 'Akses Admin Aktif',
+            message: 'Akun Anda kini menjadi Admin Utama GarisKode.',
+            tone: 'success',
+            category: 'account',
+          });
+          return jsonResponse({ user: toPublicUser(env, promoted), canClaimAdmin: false });
+        }
+
+        if (method === 'GET' && pathname === '/api/admin/settings') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengakses pengaturan ini.' }, 403);
+          }
+          const settings = await loadSiteSettings(env);
+          return jsonResponse({ settings, storageMode: 'cloudflare-d1' });
+        }
+
+        if (method === 'PUT' && pathname === '/api/admin/settings') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengakses pengaturan ini.' }, 403);
+          }
+          const body = await readJsonBody(request);
+          let normalized: SiteSettingsRecord;
+          try {
+            normalized = validateAndNormalizeSiteSettings(body, user.email);
+          } catch (err) {
+            return jsonResponse(
+              { error: err instanceof Error ? err.message : 'Format pengaturan tidak valid.' },
+              400
+            );
+          }
+          await runD1(
+            env,
+            `INSERT OR REPLACE INTO site_settings (id, settings_json, updated_by, updated_at)
+             VALUES (?, ?, ?, ?)`,
+            ['default', JSON.stringify(normalized), normalized.updatedBy, normalized.updatedAt]
+          );
+          await createNotification(env, user.id, {
+            title: 'Pengaturan Website Disimpan',
+            message: 'Konfigurasi AdSense, Search Console & SEO diperbarui di Cloudflare D1.',
+            tone: 'success',
+            category: 'system',
+          });
+          return jsonResponse({
+            settings: normalized,
+            publicConfig: toPublicSiteConfig(normalized),
+          });
+        }
+
+        if (method === 'GET' && pathname === '/api/admin/users') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengakses daftar ini.' }, 403);
+          }
+          const rows = await runD1<D1UserRow>(
+            env,
+            'SELECT id, email, name, avatar_url, provider, google_sub, password_hash, role, created_at, updated_at FROM users ORDER BY created_at ASC LIMIT 200'
+          );
+          return jsonResponse({
+            users: rows.map((row) => {
+              const mapped = mapUser(row);
+              return {
+                ...toPublicUser(env, mapped),
+                isEnvPinnedAdmin: isEnvAdmin(env, mapped.email),
+              };
+            }),
+          });
+        }
+
+        if (method === 'PATCH' && pathname.startsWith('/api/admin/users/') && pathname.endsWith('/role')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengubah peran.' }, 403);
+          }
+          const targetId = decodeURIComponent(
+            pathname.slice('/api/admin/users/'.length, -'/role'.length)
+          );
+          const body = await readJsonBody(request);
+          const nextRole: UserRole | null =
+            body.role === 'admin' || body.role === 'user' ? body.role : null;
+          if (!targetId || !nextRole) {
+            return jsonResponse({ error: 'Parameter pengguna atau peran tidak valid.' }, 400);
+          }
+          const target = await findUserById(env, targetId);
+          if (!target) return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+          if (nextRole === 'user' && isEnvAdmin(env, target.email)) {
+            return jsonResponse({ error: 'Email ini dikunci sebagai Admin lewat ADMIN_EMAIL.' }, 400);
+          }
+          if (nextRole === 'user' && effectiveRole(env, target) === 'admin') {
+            if ((await countAdmins(env)) <= 1) {
+              return jsonResponse({ error: 'Minimal harus ada satu Admin aktif.' }, 400);
+            }
+          }
+          await runD1(env, 'UPDATE users SET role = ?, updated_at = ? WHERE id = ?', [
+            nextRole,
+            new Date().toISOString(),
+            target.id,
+          ]);
+          const updated = await findUserById(env, target.id);
+          return jsonResponse({ user: updated ? toPublicUser(env, updated) : null });
+        }
+
+        return jsonResponse({ error: 'Endpoint API tidak ditemukan.' }, 404);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Terjadi kesalahan pada Worker.';
+        return jsonResponse({ error: msg }, err instanceof D1WorkerConfigError ? 500 : 500);
+      }
+    }
+
+    // Serve static assets + inject SSR SEO/AdSense/GSC tags into HTML responses
+    if (!env.ASSETS) {
+      return new Response('Static assets binding (ASSETS) not configured.', { status: 500 });
+    }
+
+    const assetResp = await env.ASSETS.fetch(request);
+    const contentType = assetResp.headers.get('content-type') || '';
+    if (method === 'GET' && contentType.includes('text/html')) {
+      const settings = await loadSiteSettings(env);
+      const rawHtml = await assetResp.text();
+      const injectedHtml = applySiteSettingsToHtml(rawHtml, settings);
+      const headers = new Headers(assetResp.headers);
+      headers.delete('content-length');
+      return new Response(injectedHtml, { status: assetResp.status, headers });
+    }
+
+    return assetResp;
+  },
+};

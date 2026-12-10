@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="gk-bg" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#131B2E" />
+      <stop offset="100%" stop-color="#0A0E1A" />
+    </linearGradient>
+    <linearGradient id="gk-accent" x1="14" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="52%" stop-color="#A855F7" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#gk-bg)" stroke="url(#gk-accent)" stroke-width="2.5" />
+  <!-- Viewfinder corners -->
+  <path d="M16 23V17.5C16 16.67 16.67 16 17.5 16H23" stroke="#C084FC" stroke-width="3" stroke-linecap="round" />
+  <path d="M41 16H46.5C47.33 16 48 16.67 48 17.5V23" stroke="#38BDF8" stroke-width="3" stroke-linecap="round" />
+  <path d="M16 41V46.5C16 47.33 16.67 48 17.5 48H23" stroke="#38BDF8" stroke-width="3" stroke-linecap="round" />
+  <path d="M41 48H46.5C47.33 48 48 47.33 48 46.5V41" stroke="#C084FC" stroke-width="3" stroke-linecap="round" />
+  <!-- Precision barcode bars -->
+  <rect x="21" y="23" width="3.2" height="18" rx="1" fill="#F8FAFC" />
+  <rect x="26.5" y="23" width="2" height="18" rx="0.8" fill="#F8FAFC" />
+  <rect x="30.8" y="23" width="4.2" height="18" rx="1" fill="#F8FAFC" />
+  <rect x="37.2" y="23" width="2" height="18" rx="0.8" fill="#F8FAFC" />
+  <rect x="41" y="23" width="2.4" height="18" rx="0.8" fill="#F8FAFC" />
+  <!-- Laser scan line -->
+  <rect x="13" y="31" width="38" height="2.4" rx="1.2" fill="url(#gk-accent)" />
+</svg>

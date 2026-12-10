@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_BARCODE_CONFIG } from '../data/barcodePresets';
 import type { AuthUser, BarcodeConfig, SavedBarcodeItem } from '../types/barcode';
+import { parseApiJson } from '../utils/apiClient';
 
 const STORAGE_KEY = 'gariskode_saved_history_v1';
 
@@ -122,7 +123,7 @@ export function useBarcodeHistory(user: AuthUser | null = null) {
       try {
         const res = await fetch('/api/user-data/history', { credentials: 'include' });
         if (!res.ok) return;
-        const data = (await res.json()) as { items?: SavedBarcodeItem[] };
+        const data = await parseApiJson<{ items?: SavedBarcodeItem[] }>(res);
         if (!cancelled && Array.isArray(data.items)) {
           setAccountItems(
             data.items.map((item) => ({

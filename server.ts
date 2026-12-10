@@ -80,13 +80,45 @@ const STATE_COOKIE_BASE = {
 };
 
 function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const saltHex = crypto.randomBytes(16).toString('hex');
+  const derivedHex = crypto
+    .pbkdf2Sync(password, Buffer.from(saltHex, 'hex'), 100_000, 32, 'sha256')
+    .toString('hex');
+  return `pbkdf2$100000$${saltHex}$${derivedHex}`;
 }
 
 function verifyPassword(password: string, storedHash: string | null): boolean {
   if (!storedHash) return false;
+
+  // Cross-runtime PBKDF2-SHA256 format: pbkdf2$iterations$saltHex$derivedHex
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const iterations = Number(parts[1]);
+    const saltHex = parts[2];
+    const expectedHex = parts[3];
+    if (!Number.isFinite(iterations) || iterations < 10_000 || !saltHex || !expectedHex) {
+      return false;
+    }
+    try {
+      const actualBuf = crypto.pbkdf2Sync(
+        password,
+        Buffer.from(saltHex, 'hex'),
+        iterations,
+        32,
+        'sha256'
+      );
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      return (
+        actualBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(actualBuf, expectedBuf)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  // Legacy Node scrypt format: saltHex:derivedHex
   const parts = storedHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, expectedHex] = parts;

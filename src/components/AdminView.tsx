@@ -20,6 +20,7 @@ import type {
   StorageMode,
   UserRole,
 } from '../types/barcode';
+import { parseApiJson } from '../utils/apiClient';
 import { ThemedSelect } from './ThemedSelect';
 
 interface AdminViewProps {
@@ -108,7 +109,7 @@ export function AdminView({
     setErrorMsg(null);
     try {
       const res = await fetch('/api/admin/settings', { credentials: 'include' });
-      const data = (await res.json()) as { settings?: SiteSettings; error?: string };
+      const data = await parseApiJson<{ settings?: SiteSettings; error?: string }>(res);
       if (!res.ok || !data.settings) {
         throw new Error(data.error || 'Gagal memuat pengaturan admin.');
       }
@@ -124,7 +125,7 @@ export function AdminView({
     setLoadingUsers(true);
     try {
       const res = await fetch('/api/admin/users', { credentials: 'include' });
-      const data = (await res.json()) as { users?: AdminUserSummary[]; error?: string };
+      const data = await parseApiJson<{ users?: AdminUserSummary[]; error?: string }>(res);
       if (!res.ok || !data.users) {
         throw new Error(data.error || 'Gagal memuat daftar pengguna.');
       }
@@ -151,11 +152,11 @@ export function AdminView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(settings),
       });
-      const data = (await res.json()) as {
+      const data = await parseApiJson<{
         settings?: SiteSettings;
         publicConfig?: PublicSiteConfig;
         error?: string;
-      };
+      }>(res);
       if (!res.ok || !data.settings) {
         throw new Error(data.error || 'Gagal menyimpan pengaturan.');
       }
@@ -183,7 +184,7 @@ export function AdminView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ role: nextRole }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = await parseApiJson<{ error?: string }>(res);
       if (!res.ok) {
         throw new Error(data.error || 'Gagal mengubah peran pengguna.');
       }
