@@ -714,6 +714,69 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
   );
   await runD1(
     env,
+    `CREATE TABLE IF NOT EXISTS dynamic_links (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content_type TEXT NOT NULL DEFAULT 'url',
+      target_url TEXT NOT NULL,
+      pdf_file_id TEXT,
+      pdf_file_name TEXT,
+      pdf_file_size INTEGER,
+      note TEXT NOT NULL DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1,
+      scan_count INTEGER NOT NULL DEFAULT 0,
+      view_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      last_scanned_at TEXT,
+      last_viewed_at TEXT,
+      UNIQUE(user_id, slug)
+    )`
+  );
+  for (const alterSql of [
+    `ALTER TABLE dynamic_links ADD COLUMN content_type TEXT NOT NULL DEFAULT 'url'`,
+    `ALTER TABLE dynamic_links ADD COLUMN pdf_file_id TEXT`,
+    `ALTER TABLE dynamic_links ADD COLUMN pdf_file_name TEXT`,
+    `ALTER TABLE dynamic_links ADD COLUMN pdf_file_size INTEGER`,
+    `ALTER TABLE dynamic_links ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE dynamic_links ADD COLUMN last_viewed_at TEXT`,
+  ]) {
+    try {
+      await runD1(env, alterSql);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (!msg.includes('duplicate column')) throw err;
+    }
+  }
+  await runD1(
+    env,
+    'CREATE INDEX IF NOT EXISTS idx_dynamic_links_slug ON dynamic_links(slug)'
+  );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS pdf_files (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      filename TEXT NOT NULL,
+      mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+      size_bytes INTEGER NOT NULL,
+      chunk_count INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    )`
+  );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS pdf_file_chunks (
+      file_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      data_base64 TEXT NOT NULL,
+      PRIMARY KEY (file_id, chunk_index)
+    )`
+  );
+  await runD1(
+    env,
     `CREATE TABLE IF NOT EXISTS password_resets (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -730,6 +793,145 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
     'CREATE INDEX IF NOT EXISTS idx_password_resets_email_created ON password_resets(email, created_at DESC)'
   );
   schemaReadyForKey = key;
+}
+
+const WORKER_MAX_PDF_BYTES = 5 * 1024 * 1024;
+const WORKER_PDF_CHUNK_BYTES = 180 * 1024;
+const WORKER_PDF_ID_REGEX = /^pdf_[a-zA-Z0-9_-]{8,48}$/;
+
+function workerIsPdfMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 5 &&
+    bytes[0] === 0x25 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x44 &&
+    bytes[3] === 0x46 &&
+    bytes[4] === 0x2d
+  );
+}
+
+function workerSanitizePdfFilename(raw: string): string {
+  const base = raw
+    .replace(/[\r\n\t\u0000-\u001F\u007F]/g, '')
+    .replace(/[\\/"<>|:*?]/g, '_')
+    .trim();
+  const clean = base.slice(0, 116) || 'dokumen';
+  return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+}
+
+function workerBytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, Math.min(i + step, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function workerBase64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function workerSanitizeSlug(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+}
+
+function workerValidateTargetUrl(raw: unknown, contentType: 'url' | 'pdf'): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (contentType === 'pdf' && /^\/api\/pdf-files\/pdf_[a-zA-Z0-9_-]{8,48}$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+interface WorkerD1DynamicRow {
+  id: string;
+  user_id: string;
+  slug: string;
+  title: string;
+  content_type: string | null;
+  target_url: string;
+  pdf_file_id: string | null;
+  pdf_file_name: string | null;
+  pdf_file_size: number | null;
+  note: string | null;
+  active: number;
+  scan_count: number | null;
+  view_count: number | null;
+  created_at: string;
+  updated_at: string;
+  last_scanned_at: string | null;
+  last_viewed_at: string | null;
+}
+
+function mapWorkerDynamicOwnerDto(row: WorkerD1DynamicRow) {
+  return {
+    id: row.id,
+    slug: row.slug,
+    title: row.title,
+    contentType: row.content_type === 'pdf' ? ('pdf' as const) : ('url' as const),
+    targetUrl: row.target_url,
+    pdfFileId: row.pdf_file_id ?? null,
+    pdfFileName: row.pdf_file_name ?? null,
+    pdfFileSize: row.pdf_file_size != null ? Number(row.pdf_file_size) : null,
+    note: row.note ?? '',
+    active: Boolean(row.active),
+    scanCount: Number(row.scan_count) || 0,
+    viewCount: Number(row.view_count) || 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastScannedAt: row.last_scanned_at ?? null,
+    lastViewedAt: row.last_viewed_at ?? null,
+  };
+}
+
+function mapWorkerDynamicPublicDto(row: WorkerD1DynamicRow, isOwner: boolean) {
+  const base = {
+    slug: row.slug,
+    title: row.title,
+    contentType: row.content_type === 'pdf' ? ('pdf' as const) : ('url' as const),
+    targetUrl: row.target_url,
+    pdfFileId: row.pdf_file_id ?? null,
+    pdfFileName: row.pdf_file_name ?? null,
+    pdfFileSize: row.pdf_file_size != null ? Number(row.pdf_file_size) : null,
+    note: row.note ?? '',
+    active: Boolean(row.active),
+    isOwner,
+  };
+  if (isOwner) {
+    return {
+      ...base,
+      stats: {
+        scanCount: Number(row.scan_count) || 0,
+        viewCount: Number(row.view_count) || 0,
+        lastScannedAt: row.last_scanned_at ?? null,
+        lastViewedAt: row.last_viewed_at ?? null,
+      },
+    };
+  }
+  return base;
 }
 
 async function getSigningSecret(env: WorkerEnv): Promise<string> {
@@ -2023,6 +2225,488 @@ export default {
           const id = decodeURIComponent(pathname.slice('/api/user-data/history/'.length));
           if (!id) return jsonResponse({ error: 'ID item tidak valid.' }, 400);
           await runD1(env, 'DELETE FROM saved_barcodes WHERE id = ? AND user_id = ?', [id, user.id]);
+          return jsonResponse({ ok: true });
+        }
+
+        // PDF Upload & Serving (Static & Dynamic QR PDF Support)
+        if (method === 'POST' && pathname === '/api/pdf-files') {
+          await ensureSchema(env);
+          const contentType = (request.headers.get('content-type') || '').toLowerCase();
+          if (!contentType.includes('application/pdf')) {
+            return jsonResponse(
+              { error: 'Berkas PDF kosong atau format Content-Type tidak sesuai.' },
+              400
+            );
+          }
+          const rawBuf = await request.arrayBuffer();
+          const bytes = new Uint8Array(rawBuf);
+          if (bytes.length === 0) {
+            return jsonResponse({ error: 'Berkas PDF kosong.' }, 400);
+          }
+          if (bytes.length > WORKER_MAX_PDF_BYTES) {
+            return jsonResponse({ error: 'Ukuran berkas PDF melebihi batas maksimal 5 MB.' }, 413);
+          }
+          if (!workerIsPdfMagic(bytes)) {
+            return jsonResponse(
+              { error: 'Berkas tidak valid. Pastikan file benar-benar dokumen PDF (.pdf).' },
+              400
+            );
+          }
+
+          const sessionUser = await resolveSessionUser(request, env);
+          const rawNameHeader = request.headers.get('x-file-name') || 'dokumen.pdf';
+          let decodedName = 'dokumen.pdf';
+          try {
+            decodedName = decodeURIComponent(rawNameHeader);
+          } catch {
+            decodedName = rawNameHeader;
+          }
+          const filename = workerSanitizePdfFilename(decodedName);
+          const id = `pdf_${randomHex(12)}`;
+          const now = new Date().toISOString();
+          const chunkCount = Math.max(1, Math.ceil(bytes.length / WORKER_PDF_CHUNK_BYTES));
+
+          await runD1(
+            env,
+            `INSERT INTO pdf_files (id, user_id, filename, mime_type, size_bytes, chunk_count, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [id, sessionUser?.id ?? null, filename, 'application/pdf', bytes.length, chunkCount, now]
+          );
+
+          for (let i = 0; i < chunkCount; i++) {
+            const slice = bytes.subarray(
+              i * WORKER_PDF_CHUNK_BYTES,
+              Math.min((i + 1) * WORKER_PDF_CHUNK_BYTES, bytes.length)
+            );
+            await runD1(
+              env,
+              `INSERT INTO pdf_file_chunks (file_id, chunk_index, data_base64)
+               VALUES (?, ?, ?)`,
+              [id, i, workerBytesToBase64(slice)]
+            );
+          }
+
+          return jsonResponse(
+            {
+              file: {
+                id,
+                filename,
+                sizeBytes: bytes.length,
+                url: `/api/pdf-files/${id}`,
+                createdAt: now,
+              },
+            },
+            201
+          );
+        }
+
+        if (method === 'GET' && pathname.startsWith('/api/pdf-files/')) {
+          const id = decodeURIComponent(pathname.slice('/api/pdf-files/'.length));
+          if (!WORKER_PDF_ID_REGEX.test(id)) {
+            return jsonResponse({ error: 'ID berkas PDF tidak valid.' }, 400);
+          }
+          await ensureSchema(env);
+          const metaRows = await runD1<{
+            id: string;
+            filename: string;
+            size_bytes: number;
+          }>(env, 'SELECT id, filename, size_bytes FROM pdf_files WHERE id = ? LIMIT 1', [id]);
+          const meta = metaRows[0];
+          if (!meta) {
+            return jsonResponse({ error: 'Berkas PDF tidak ditemukan.' }, 404);
+          }
+          const chunkRows = await runD1<{ chunk_index: number; data_base64: string }>(
+            env,
+            'SELECT chunk_index, data_base64 FROM pdf_file_chunks WHERE file_id = ? ORDER BY chunk_index ASC',
+            [id]
+          );
+          if (chunkRows.length === 0) {
+            return jsonResponse({ error: 'Berkas PDF tidak ditemukan.' }, 404);
+          }
+
+          const parts = chunkRows.map((row) => workerBase64ToBytes(row.data_base64));
+          const totalLen = parts.reduce((acc, p) => acc + p.length, 0);
+          const merged = new Uint8Array(totalLen);
+          let offset = 0;
+          for (const part of parts) {
+            merged.set(part, offset);
+            offset += part.length;
+          }
+
+          const download = url.searchParams.get('download') === '1';
+          const asciiSafeName = meta.filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_');
+
+          return new Response(merged, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/pdf',
+              'X-Content-Type-Options': 'nosniff',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+              'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename="${asciiSafeName}"`,
+            },
+          });
+        }
+
+        // Dynamic QR Links & Creator-Only Scan/View Analytics
+        if (method === 'GET' && pathname === '/api/dynamic-links') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Masuk akun untuk melihat daftar dan statistik QR Dinamis Anda.' },
+              401
+            );
+          }
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+             FROM dynamic_links WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100`,
+            [user.id]
+          );
+          return jsonResponse({ items: rows.map(mapWorkerDynamicOwnerDto) });
+        }
+
+        if (method === 'POST' && pathname === '/api/dynamic-links') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk akun terlebih dahulu untuk menyimpan QR Dinamis.' },
+              401
+            );
+          }
+          const settings = await loadSiteSettings(env);
+          const publicUser = toPublicUser(env, user);
+          if (settings.featureAccess.studio_qr_dynamic === 'premium' && !publicUser.isPremiumActive) {
+            return jsonResponse(
+              {
+                error: 'Fitur QR Code Dinamis khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'studio_qr_dynamic',
+              },
+              403
+            );
+          }
+
+          await ensureSchema(env);
+          const body = await readJsonBody(request);
+          const slug = workerSanitizeSlug(body.slug);
+          if (!slug || slug.length < 2) {
+            return jsonResponse(
+              { error: 'Slug QR Dinamis minimal 2 karakter (huruf, angka, atau tanda hubung).' },
+              400
+            );
+          }
+
+          const contentType: 'url' | 'pdf' = body.contentType === 'pdf' ? 'pdf' : 'url';
+          let pdfFileId: string | null = null;
+          let pdfFileName: string | null = null;
+          let pdfFileSize: number | null = null;
+
+          if (contentType === 'pdf') {
+            if (typeof body.pdfFileId === 'string' && body.pdfFileId.trim()) {
+              const cleanId = body.pdfFileId.trim();
+              if (!WORKER_PDF_ID_REGEX.test(cleanId)) {
+                return jsonResponse({ error: 'ID berkas PDF tidak valid.' }, 400);
+              }
+              const pdfRows = await runD1<{ id: string; filename: string; size_bytes: number }>(
+                env,
+                'SELECT id, filename, size_bytes FROM pdf_files WHERE id = ? LIMIT 1',
+                [cleanId]
+              );
+              if (!pdfRows[0]) {
+                return jsonResponse(
+                  { error: 'Berkas PDF yang dipilih tidak ditemukan di server.' },
+                  404
+                );
+              }
+              pdfFileId = pdfRows[0].id;
+              pdfFileName = pdfRows[0].filename;
+              pdfFileSize = Number(pdfRows[0].size_bytes) || 0;
+            } else {
+              pdfFileName =
+                typeof body.pdfFileName === 'string' && body.pdfFileName.trim()
+                  ? body.pdfFileName.trim().slice(0, 120)
+                  : null;
+              pdfFileSize =
+                typeof body.pdfFileSize === 'number' &&
+                Number.isFinite(body.pdfFileSize) &&
+                body.pdfFileSize > 0
+                  ? Math.round(body.pdfFileSize)
+                  : null;
+            }
+          }
+
+          const rawTarget =
+            contentType === 'pdf' && pdfFileId ? `/api/pdf-files/${pdfFileId}` : body.targetUrl;
+          const validTargetUrl = workerValidateTargetUrl(rawTarget, contentType);
+          if (!validTargetUrl) {
+            return jsonResponse(
+              {
+                error:
+                  contentType === 'pdf'
+                    ? 'Unggah file PDF atau masukkan URL PDF yang valid (https:// atau http://).'
+                    : 'Masukkan URL tujuan yang valid (diawali https:// atau http://).',
+              },
+              400
+            );
+          }
+
+          const title =
+            typeof body.title === 'string' && body.title.trim()
+              ? body.title.trim().slice(0, 100)
+              : contentType === 'pdf' && pdfFileName
+                ? pdfFileName
+                : `Tautan ${slug}`;
+          const note = typeof body.note === 'string' ? body.note.trim().slice(0, 260) : '';
+          const now = new Date().toISOString();
+
+          const existingRows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+             FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
+            [slug]
+          );
+          const existing = existingRows[0];
+          if (existing && existing.user_id !== user.id) {
+            return jsonResponse(
+              { error: 'Slug ini sudah dipakai oleh pembuat lain. Gunakan nama slug yang berbeda.' },
+              409
+            );
+          }
+
+          if (existing) {
+            const nextActive = typeof body.active === 'boolean' ? body.active : Boolean(existing.active);
+            await runD1(
+              env,
+              `UPDATE dynamic_links
+               SET title = ?, content_type = ?, target_url = ?, pdf_file_id = ?, pdf_file_name = ?, pdf_file_size = ?,
+                   note = ?, active = ?, updated_at = ?
+               WHERE id = ? AND user_id = ?`,
+              [
+                title,
+                contentType,
+                validTargetUrl,
+                pdfFileId,
+                pdfFileName,
+                pdfFileSize,
+                note,
+                nextActive ? 1 : 0,
+                now,
+                existing.id,
+                user.id,
+              ]
+            );
+            return jsonResponse({
+              item: mapWorkerDynamicOwnerDto({
+                ...existing,
+                title,
+                content_type: contentType,
+                target_url: validTargetUrl,
+                pdf_file_id: pdfFileId,
+                pdf_file_name: pdfFileName,
+                pdf_file_size: pdfFileSize,
+                note,
+                active: nextActive ? 1 : 0,
+                updated_at: now,
+              }),
+            });
+          }
+
+          const newId = `dyn_${crypto.randomUUID()}`;
+          const nextActive = typeof body.active === 'boolean' ? body.active : true;
+          await runD1(
+            env,
+            `INSERT INTO dynamic_links
+              (id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+               note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL)`,
+            [
+              newId,
+              user.id,
+              slug,
+              title,
+              contentType,
+              validTargetUrl,
+              pdfFileId,
+              pdfFileName,
+              pdfFileSize,
+              note,
+              nextActive ? 1 : 0,
+              now,
+              now,
+            ]
+          );
+
+          return jsonResponse({
+            item: {
+              id: newId,
+              slug,
+              title,
+              contentType,
+              targetUrl: validTargetUrl,
+              pdfFileId,
+              pdfFileName,
+              pdfFileSize,
+              note,
+              active: nextActive,
+              scanCount: 0,
+              viewCount: 0,
+              createdAt: now,
+              updatedAt: now,
+              lastScannedAt: null,
+              lastViewedAt: null,
+            },
+          });
+        }
+
+        if (
+          method === 'PATCH' &&
+          pathname.startsWith('/api/dynamic-links/') &&
+          pathname.endsWith('/toggle')
+        ) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const rawSlug = decodeURIComponent(
+            pathname.slice('/api/dynamic-links/'.length, -'/toggle'.length)
+          );
+          const slug = workerSanitizeSlug(rawSlug);
+          if (!slug) return jsonResponse({ error: 'Slug tidak valid.' }, 400);
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+             FROM dynamic_links WHERE LOWER(slug) = ? AND user_id = ? LIMIT 1`,
+            [slug, user.id]
+          );
+          const existing = rows[0];
+          if (!existing) {
+            return jsonResponse(
+              { error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' },
+              404
+            );
+          }
+          const nextActive = existing.active ? 0 : 1;
+          const now = new Date().toISOString();
+          await runD1(
+            env,
+            'UPDATE dynamic_links SET active = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+            [nextActive, now, existing.id, user.id]
+          );
+          return jsonResponse({
+            item: mapWorkerDynamicOwnerDto({ ...existing, active: nextActive, updated_at: now }),
+          });
+        }
+
+        if (
+          method === 'POST' &&
+          pathname.startsWith('/api/dynamic-links/public/') &&
+          pathname.endsWith('/track')
+        ) {
+          const rawSlug = decodeURIComponent(
+            pathname.slice('/api/dynamic-links/public/'.length, -'/track'.length)
+          );
+          const slug = workerSanitizeSlug(rawSlug);
+          if (!slug) return jsonResponse({ error: 'Slug tidak valid.' }, 400);
+          const body = await readJsonBody(request);
+          const event = body.event === 'view' ? 'view' : body.event === 'scan' ? 'scan' : null;
+          if (!event) {
+            return jsonResponse({ error: 'Tipe event pelacakan harus scan atau view.' }, 400);
+          }
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+             FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
+            [slug]
+          );
+          const existing = rows[0];
+          if (!existing || !existing.active) {
+            return jsonResponse({ ok: false });
+          }
+
+          const now = new Date().toISOString();
+          let nextScan = Number(existing.scan_count) || 0;
+          let nextView = Number(existing.view_count) || 0;
+          let nextLastScan = existing.last_scanned_at ?? null;
+          let nextLastView = existing.last_viewed_at ?? null;
+
+          if (event === 'scan') {
+            nextScan += 1;
+            nextLastScan = now;
+            await runD1(
+              env,
+              'UPDATE dynamic_links SET scan_count = COALESCE(scan_count, 0) + 1, last_scanned_at = ? WHERE id = ?',
+              [now, existing.id]
+            );
+          } else {
+            nextView += 1;
+            nextLastView = now;
+            await runD1(
+              env,
+              'UPDATE dynamic_links SET view_count = COALESCE(view_count, 0) + 1, last_viewed_at = ? WHERE id = ?',
+              [now, existing.id]
+            );
+          }
+
+          const sessionUser = await resolveSessionUser(request, env);
+          const isOwner = Boolean(sessionUser && sessionUser.id === existing.user_id);
+          if (isOwner) {
+            return jsonResponse({
+              ok: true,
+              stats: {
+                scanCount: nextScan,
+                viewCount: nextView,
+                lastScannedAt: nextLastScan,
+                lastViewedAt: nextLastView,
+              },
+            });
+          }
+          return jsonResponse({ ok: true });
+        }
+
+        if (method === 'GET' && pathname.startsWith('/api/dynamic-links/public/')) {
+          const rawSlug = decodeURIComponent(pathname.slice('/api/dynamic-links/public/'.length));
+          const slug = workerSanitizeSlug(rawSlug);
+          if (!slug) return jsonResponse({ error: 'Slug tidak valid.' }, 400);
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+             FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
+            [slug]
+          );
+          const record = rows[0];
+          if (!record) {
+            return jsonResponse({ error: 'QR Dinamis tidak ditemukan.' }, 404);
+          }
+          const sessionUser = await resolveSessionUser(request, env);
+          const isOwner = Boolean(sessionUser && sessionUser.id === record.user_id);
+          return jsonResponse({ link: mapWorkerDynamicPublicDto(record, isOwner) });
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/dynamic-links/')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Autentikasi diperlukan.' }, 401);
+          const id = decodeURIComponent(pathname.slice('/api/dynamic-links/'.length));
+          if (!id) return jsonResponse({ error: 'ID QR Dinamis tidak valid.' }, 400);
+          await ensureSchema(env);
+          const rows = await runD1<{ id: string }>(
+            env,
+            'SELECT id FROM dynamic_links WHERE id = ? AND user_id = ? LIMIT 1',
+            [id, user.id]
+          );
+          if (!rows[0]) {
+            return jsonResponse(
+              { error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' },
+              404
+            );
+          }
+          await runD1(env, 'DELETE FROM dynamic_links WHERE id = ? AND user_id = ?', [id, user.id]);
           return jsonResponse({ ok: true });
         }
 

@@ -61,6 +61,8 @@ import { QrTemplateBuilder } from './QrTemplateBuilder';
 import { StudioDrawers, type StudioDrawerTab } from './StudioDrawers';
 import { ThemedSelect } from './ThemedSelect';
 
+import type { UpsertDynamicLinkPayload } from '../hooks/useDynamicLinks';
+
 type ZoomLevel = 'fit' | '100' | '150';
 
 interface StudioViewProps {
@@ -71,17 +73,14 @@ interface StudioViewProps {
   onRenderStateChange: (result: RenderResult) => void;
   onSaveToHistory: (config: BarcodeConfig, label?: string) => void;
   dynamicLinks: DynamicQrLink[];
-  onSaveDynamicLink: (payload: {
-    slug: string;
-    title: string;
-    targetUrl: string;
-    note?: string;
-    active?: boolean;
-  }) => DynamicQrLink;
-  onToggleDynamicActive: (slug: string) => void;
-  onRemoveDynamicLink: (id: string) => void;
+  loadingDynamicLinks: boolean;
+  onRefreshDynamicLinks: () => Promise<void>;
+  onSaveDynamicLink: (payload: UpsertDynamicLinkPayload) => Promise<DynamicQrLink>;
+  onToggleDynamicActive: (slug: string) => Promise<DynamicQrLink>;
+  onRemoveDynamicLink: (id: string) => Promise<void>;
   onTestDynamicScan: (slug: string) => void;
   onOpenScannerTest: () => void;
+  onOpenAccountModal: () => void;
   isSignedIn: boolean;
   hasFeature: (key: FeatureKey) => boolean;
   onRequirePremium: (key: FeatureKey) => void;
@@ -96,11 +95,14 @@ export function StudioView({
   onRenderStateChange,
   onSaveToHistory,
   dynamicLinks,
+  loadingDynamicLinks,
+  onRefreshDynamicLinks,
   onSaveDynamicLink,
   onToggleDynamicActive,
   onRemoveDynamicLink,
   onTestDynamicScan,
   onOpenScannerTest,
+  onOpenAccountModal,
   isSignedIn,
   hasFeature,
   onRequirePremium,
@@ -870,6 +872,10 @@ export function StudioView({
                   slug={config.dynamicSlug}
                   baseUrl={config.dynamicBaseUrl}
                   links={dynamicLinks}
+                  loadingLinks={loadingDynamicLinks}
+                  isSignedIn={isSignedIn}
+                  onOpenAccountModal={onOpenAccountModal}
+                  onRefreshLinks={onRefreshDynamicLinks}
                   onChangeSlug={(nextSlug) => updateConfig({ dynamicSlug: nextSlug })}
                   onChangeBaseUrl={(nextBaseUrl) =>
                     updateConfig({ dynamicBaseUrl: nextBaseUrl })
@@ -886,6 +892,7 @@ export function StudioView({
                   onChangeValue={(val) => updateConfig({ value: val })}
                   valid={renderResult.valid}
                   onRandomSample={handleGenerateRandom}
+                  onNotify={onNotify}
                 />
               )}
             </div>

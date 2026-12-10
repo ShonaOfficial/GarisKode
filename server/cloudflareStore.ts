@@ -80,13 +80,28 @@ export interface StoredDynamicLinkRecord {
   userId: string;
   slug: string;
   title: string;
+  contentType: 'url' | 'pdf';
   targetUrl: string;
+  pdfFileId: string | null;
+  pdfFileName: string | null;
+  pdfFileSize: number | null;
   note: string;
   active: boolean;
   scanCount: number;
+  viewCount: number;
   createdAt: string;
   updatedAt: string;
   lastScannedAt: string | null;
+  lastViewedAt: string | null;
+}
+
+export interface StoredPdfFileRecord {
+  id: string;
+  userId: string | null;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  createdAt: string;
 }
 
 interface LocalStoreSchema {
@@ -94,12 +109,16 @@ interface LocalStoreSchema {
   notifications: StoredNotificationRecord[];
   savedBarcodes: StoredBarcodeRecord[];
   dynamicLinks: StoredDynamicLinkRecord[];
+  pdfFiles?: StoredPdfFileRecord[];
   passwordResets?: StoredPasswordResetRecord[];
   siteSettings?: SiteSettingsRecord | null;
 }
 
 const DATA_DIR = path.resolve('.data');
 const LOCAL_STORE_PATH = path.join(DATA_DIR, 'gariskode_store.json');
+const LOCAL_PDF_DIR = path.resolve(DATA_DIR, 'pdfs');
+const PDF_ID_REGEX = /^pdf_[a-zA-Z0-9_-]{8,48}$/;
+const PDF_D1_CHUNK_BYTES = 180 * 1024; // 180 KB raw -> ~240 KB base64 per row (well under D1 1 MB limit)
 
 interface D1Config {
   accountId: string;
@@ -384,14 +403,59 @@ async function ensureD1Schema(): Promise<void> {
           user_id TEXT NOT NULL,
           slug TEXT NOT NULL,
           title TEXT NOT NULL,
+          content_type TEXT NOT NULL DEFAULT 'url',
           target_url TEXT NOT NULL,
+          pdf_file_id TEXT,
+          pdf_file_name TEXT,
+          pdf_file_size INTEGER,
           note TEXT NOT NULL DEFAULT '',
           active INTEGER NOT NULL DEFAULT 1,
           scan_count INTEGER NOT NULL DEFAULT 0,
+          view_count INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           last_scanned_at TEXT,
+          last_viewed_at TEXT,
           UNIQUE(user_id, slug)
+        )
+      `);
+      for (const alterSql of [
+        `ALTER TABLE dynamic_links ADD COLUMN content_type TEXT NOT NULL DEFAULT 'url'`,
+        `ALTER TABLE dynamic_links ADD COLUMN pdf_file_id TEXT`,
+        `ALTER TABLE dynamic_links ADD COLUMN pdf_file_name TEXT`,
+        `ALTER TABLE dynamic_links ADD COLUMN pdf_file_size INTEGER`,
+        `ALTER TABLE dynamic_links ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE dynamic_links ADD COLUMN last_viewed_at TEXT`,
+      ]) {
+        try {
+          await executeD1Query(alterSql);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (!msg.includes('duplicate column')) {
+            throw err;
+          }
+        }
+      }
+      await executeD1Query(
+        'CREATE INDEX IF NOT EXISTS idx_dynamic_links_slug ON dynamic_links(slug)'
+      );
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS pdf_files (
+          id TEXT PRIMARY KEY,
+          user_id TEXT,
+          filename TEXT NOT NULL,
+          mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+          size_bytes INTEGER NOT NULL,
+          chunk_count INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        )
+      `);
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS pdf_file_chunks (
+          file_id TEXT NOT NULL,
+          chunk_index INTEGER NOT NULL,
+          data_base64 TEXT NOT NULL,
+          PRIMARY KEY (file_id, chunk_index)
         )
       `);
       await executeD1Query(`
@@ -422,6 +486,7 @@ function readLocalStore(): LocalStoreSchema {
         notifications: [],
         savedBarcodes: [],
         dynamicLinks: [],
+        pdfFiles: [],
         passwordResets: [],
         siteSettings: null,
       };
@@ -433,6 +498,7 @@ function readLocalStore(): LocalStoreSchema {
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       savedBarcodes: Array.isArray(parsed.savedBarcodes) ? parsed.savedBarcodes : [],
       dynamicLinks: Array.isArray(parsed.dynamicLinks) ? parsed.dynamicLinks : [],
+      pdfFiles: Array.isArray(parsed.pdfFiles) ? parsed.pdfFiles : [],
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       siteSettings: parsed.siteSettings ?? null,
     };
@@ -442,6 +508,7 @@ function readLocalStore(): LocalStoreSchema {
       notifications: [],
       savedBarcodes: [],
       dynamicLinks: [],
+      pdfFiles: [],
       passwordResets: [],
       siteSettings: null,
     };
@@ -1292,3 +1359,471 @@ export async function clearUserBarcodes(userId: string): Promise<void> {
   store.savedBarcodes = store.savedBarcodes.filter((b) => b.userId !== userId);
   writeLocalStore(store);
 }
+
+// ---------------------------------------------------------------------------
+// PDF FILE STORAGE (Static & Dynamic QR PDF Hosting)
+// ---------------------------------------------------------------------------
+
+export function isValidPdfFileId(id: string): boolean {
+  return PDF_ID_REGEX.test(id);
+}
+
+export function sanitizePdfFilename(raw: string): string {
+  const base = raw
+    .replace(/[\r\n\t\u0000-\u001F\u007F]/g, '')
+    .replace(/[\\/"<>|:*?]/g, '_')
+    .trim();
+  const clean = base.slice(0, 116) || 'dokumen';
+  return clean.toLowerCase().endsWith('.pdf') ? clean : `${clean}.pdf`;
+}
+
+export async function savePdfFile(input: {
+  userId: string | null;
+  filename: string;
+  bytes: Buffer;
+}): Promise<StoredPdfFileRecord> {
+  const id = `pdf_${crypto.randomBytes(12).toString('hex')}`;
+  const filename = sanitizePdfFilename(input.filename);
+  const now = new Date().toISOString();
+  const sizeBytes = input.bytes.length;
+
+  const record: StoredPdfFileRecord = {
+    id,
+    userId: input.userId,
+    filename,
+    mimeType: 'application/pdf',
+    sizeBytes,
+    createdAt: now,
+  };
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const totalChunks = Math.max(1, Math.ceil(sizeBytes / PDF_D1_CHUNK_BYTES));
+    await executeD1Query(
+      `INSERT INTO pdf_files (id, user_id, filename, mime_type, size_bytes, chunk_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [record.id, record.userId, record.filename, record.mimeType, record.sizeBytes, totalChunks, record.createdAt]
+    );
+    for (let i = 0; i < totalChunks; i++) {
+      const slice = input.bytes.subarray(i * PDF_D1_CHUNK_BYTES, (i + 1) * PDF_D1_CHUNK_BYTES);
+      await executeD1Query(
+        `INSERT INTO pdf_file_chunks (file_id, chunk_index, data_base64)
+         VALUES (?, ?, ?)`,
+        [record.id, i, slice.toString('base64')]
+      );
+    }
+    return record;
+  }
+
+  if (!fs.existsSync(LOCAL_PDF_DIR)) {
+    fs.mkdirSync(LOCAL_PDF_DIR, { recursive: true, mode: 0o700 });
+  }
+  const resolvedPath = path.resolve(LOCAL_PDF_DIR, `${id}.pdf`);
+  if (!resolvedPath.startsWith(LOCAL_PDF_DIR + path.sep)) {
+    throw new Error('Path berkas PDF tidak valid.');
+  }
+  fs.writeFileSync(resolvedPath, input.bytes, { mode: 0o600 });
+
+  const store = readLocalStore();
+  const list = store.pdfFiles ?? [];
+  list.unshift(record);
+  store.pdfFiles = list.slice(0, 500);
+  writeLocalStore(store);
+  return record;
+}
+
+export async function getPdfFileById(
+  id: string
+): Promise<{ record: StoredPdfFileRecord; bytes: Buffer } | null> {
+  if (!isValidPdfFileId(id)) return null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const metaRows = await executeD1Query<{
+      id: string;
+      user_id: string | null;
+      filename: string;
+      mime_type: string;
+      size_bytes: number;
+      created_at: string;
+    }>(
+      'SELECT id, user_id, filename, mime_type, size_bytes, created_at FROM pdf_files WHERE id = ? LIMIT 1',
+      [id]
+    );
+    const meta = metaRows[0];
+    if (!meta) return null;
+
+    const chunkRows = await executeD1Query<{ chunk_index: number; data_base64: string }>(
+      'SELECT chunk_index, data_base64 FROM pdf_file_chunks WHERE file_id = ? ORDER BY chunk_index ASC',
+      [id]
+    );
+    if (chunkRows.length === 0) return null;
+
+    const buffers = chunkRows.map((row) => Buffer.from(row.data_base64, 'base64'));
+    return {
+      record: {
+        id: meta.id,
+        userId: meta.user_id,
+        filename: meta.filename,
+        mimeType: meta.mime_type || 'application/pdf',
+        sizeBytes: Number(meta.size_bytes) || 0,
+        createdAt: meta.created_at,
+      },
+      bytes: Buffer.concat(buffers),
+    };
+  }
+
+  const store = readLocalStore();
+  const meta = (store.pdfFiles ?? []).find((item) => item.id === id);
+  if (!meta) return null;
+
+  const resolvedPath = path.resolve(LOCAL_PDF_DIR, `${id}.pdf`);
+  if (!resolvedPath.startsWith(LOCAL_PDF_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+    return null;
+  }
+  const bytes = fs.readFileSync(resolvedPath);
+  return { record: meta, bytes };
+}
+
+// ---------------------------------------------------------------------------
+// DYNAMIC QR LINKS (Creator-Owned + Scan & View Tracking)
+// ---------------------------------------------------------------------------
+
+interface D1DynamicLinkRow {
+  id: string;
+  user_id: string;
+  slug: string;
+  title: string;
+  content_type: string | null;
+  target_url: string;
+  pdf_file_id: string | null;
+  pdf_file_name: string | null;
+  pdf_file_size: number | null;
+  note: string | null;
+  active: number;
+  scan_count: number | null;
+  view_count: number | null;
+  created_at: string;
+  updated_at: string;
+  last_scanned_at: string | null;
+  last_viewed_at: string | null;
+}
+
+function normalizeDynamicRecord(row: Partial<StoredDynamicLinkRecord> & { id: string; userId: string; slug: string }): StoredDynamicLinkRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    slug: row.slug,
+    title: row.title || `Tautan ${row.slug}`,
+    contentType: row.contentType === 'pdf' ? 'pdf' : 'url',
+    targetUrl: row.targetUrl || '',
+    pdfFileId: row.pdfFileId ?? null,
+    pdfFileName: row.pdfFileName ?? null,
+    pdfFileSize: typeof row.pdfFileSize === 'number' ? row.pdfFileSize : null,
+    note: row.note ?? '',
+    active: row.active !== false,
+    scanCount: Number(row.scanCount) || 0,
+    viewCount: Number(row.viewCount) || 0,
+    createdAt: row.createdAt || new Date().toISOString(),
+    updatedAt: row.updatedAt || new Date().toISOString(),
+    lastScannedAt: row.lastScannedAt ?? null,
+    lastViewedAt: row.lastViewedAt ?? null,
+  };
+}
+
+function mapD1DynamicLink(row: D1DynamicLinkRow): StoredDynamicLinkRecord {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    slug: row.slug,
+    title: row.title,
+    contentType: row.content_type === 'pdf' ? 'pdf' : 'url',
+    targetUrl: row.target_url,
+    pdfFileId: row.pdf_file_id ?? null,
+    pdfFileName: row.pdf_file_name ?? null,
+    pdfFileSize: row.pdf_file_size != null ? Number(row.pdf_file_size) : null,
+    note: row.note ?? '',
+    active: Boolean(row.active),
+    scanCount: Number(row.scan_count) || 0,
+    viewCount: Number(row.view_count) || 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastScannedAt: row.last_scanned_at ?? null,
+    lastViewedAt: row.last_viewed_at ?? null,
+  };
+}
+
+export async function listUserDynamicLinks(userId: string): Promise<StoredDynamicLinkRecord[]> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1DynamicLinkRow>(
+      `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+              note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+       FROM dynamic_links
+       WHERE user_id = ?
+       ORDER BY updated_at DESC
+       LIMIT 100`,
+      [userId]
+    );
+    return rows.map(mapD1DynamicLink);
+  }
+
+  const store = readLocalStore();
+  return store.dynamicLinks
+    .filter((item) => item.userId === userId)
+    .map((item) => normalizeDynamicRecord(item))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, 100);
+}
+
+export async function findDynamicLinkBySlug(slug: string): Promise<StoredDynamicLinkRecord | null> {
+  const clean = slug.trim().toLowerCase();
+  if (!clean) return null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1DynamicLinkRow>(
+      `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+              note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+       FROM dynamic_links
+       WHERE LOWER(slug) = ?
+       LIMIT 1`,
+      [clean]
+    );
+    return rows[0] ? mapD1DynamicLink(rows[0]) : null;
+  }
+
+  const store = readLocalStore();
+  const match = store.dynamicLinks.find((item) => item.slug.toLowerCase() === clean);
+  return match ? normalizeDynamicRecord(match) : null;
+}
+
+export async function upsertUserDynamicLink(
+  userId: string,
+  input: {
+    slug: string;
+    title: string;
+    contentType: 'url' | 'pdf';
+    targetUrl: string;
+    pdfFileId: string | null;
+    pdfFileName: string | null;
+    pdfFileSize: number | null;
+    note: string;
+    active?: boolean;
+  }
+): Promise<{ ok: true; record: StoredDynamicLinkRecord } | { ok: false; reason: string; status: number }> {
+  const cleanSlug = input.slug.trim().toLowerCase();
+  const now = new Date().toISOString();
+
+  const existing = await findDynamicLinkBySlug(cleanSlug);
+  if (existing && existing.userId !== userId) {
+    return {
+      ok: false,
+      status: 409,
+      reason: 'Slug ini sudah dipakai oleh pembuat lain. Gunakan nama slug yang berbeda.',
+    };
+  }
+
+  if (existing) {
+    const updated: StoredDynamicLinkRecord = {
+      ...existing,
+      title: input.title,
+      contentType: input.contentType,
+      targetUrl: input.targetUrl,
+      pdfFileId: input.pdfFileId,
+      pdfFileName: input.pdfFileName,
+      pdfFileSize: input.pdfFileSize,
+      note: input.note,
+      active: input.active ?? existing.active,
+      updatedAt: now,
+    };
+
+    if (isCloudflareD1Configured()) {
+      await ensureD1Schema();
+      await executeD1Query(
+        `UPDATE dynamic_links
+         SET title = ?, content_type = ?, target_url = ?, pdf_file_id = ?, pdf_file_name = ?, pdf_file_size = ?,
+             note = ?, active = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`,
+        [
+          updated.title,
+          updated.contentType,
+          updated.targetUrl,
+          updated.pdfFileId,
+          updated.pdfFileName,
+          updated.pdfFileSize,
+          updated.note,
+          updated.active ? 1 : 0,
+          updated.updatedAt,
+          updated.id,
+          userId,
+        ]
+      );
+      return { ok: true, record: updated };
+    }
+
+    const store = readLocalStore();
+    store.dynamicLinks = store.dynamicLinks.map((item) =>
+      item.id === updated.id && item.userId === userId ? updated : item
+    );
+    writeLocalStore(store);
+    return { ok: true, record: updated };
+  }
+
+  const created: StoredDynamicLinkRecord = {
+    id: `dyn_${crypto.randomUUID()}`,
+    userId,
+    slug: cleanSlug,
+    title: input.title,
+    contentType: input.contentType,
+    targetUrl: input.targetUrl,
+    pdfFileId: input.pdfFileId,
+    pdfFileName: input.pdfFileName,
+    pdfFileSize: input.pdfFileSize,
+    note: input.note,
+    active: input.active ?? true,
+    scanCount: 0,
+    viewCount: 0,
+    createdAt: now,
+    updatedAt: now,
+    lastScannedAt: null,
+    lastViewedAt: null,
+  };
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      `INSERT INTO dynamic_links
+        (id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+         note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL)`,
+      [
+        created.id,
+        created.userId,
+        created.slug,
+        created.title,
+        created.contentType,
+        created.targetUrl,
+        created.pdfFileId,
+        created.pdfFileName,
+        created.pdfFileSize,
+        created.note,
+        created.active ? 1 : 0,
+        created.createdAt,
+        created.updatedAt,
+      ]
+    );
+    return { ok: true, record: created };
+  }
+
+  const store = readLocalStore();
+  store.dynamicLinks.unshift(created);
+  writeLocalStore(store);
+  return { ok: true, record: created };
+}
+
+export async function toggleUserDynamicLinkActive(
+  userId: string,
+  slug: string
+): Promise<StoredDynamicLinkRecord | null> {
+  const clean = slug.trim().toLowerCase();
+  const existing = await findDynamicLinkBySlug(clean);
+  if (!existing || existing.userId !== userId) return null;
+
+  const nextActive = !existing.active;
+  const now = new Date().toISOString();
+  const updated: StoredDynamicLinkRecord = {
+    ...existing,
+    active: nextActive,
+    updatedAt: now,
+  };
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      'UPDATE dynamic_links SET active = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+      [nextActive ? 1 : 0, now, existing.id, userId]
+    );
+    return updated;
+  }
+
+  const store = readLocalStore();
+  store.dynamicLinks = store.dynamicLinks.map((item) =>
+    item.id === existing.id && item.userId === userId ? updated : item
+  );
+  writeLocalStore(store);
+  return updated;
+}
+
+export async function deleteUserDynamicLink(userId: string, id: string): Promise<boolean> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{ id: string }>(
+      'SELECT id FROM dynamic_links WHERE id = ? AND user_id = ? LIMIT 1',
+      [id, userId]
+    );
+    if (!rows[0]) return false;
+    await executeD1Query('DELETE FROM dynamic_links WHERE id = ? AND user_id = ?', [id, userId]);
+    return true;
+  }
+
+  const store = readLocalStore();
+  const before = store.dynamicLinks.length;
+  store.dynamicLinks = store.dynamicLinks.filter(
+    (item) => !(item.id === id && item.userId === userId)
+  );
+  if (store.dynamicLinks.length === before) return false;
+  writeLocalStore(store);
+  return true;
+}
+
+export async function trackDynamicLinkEvent(
+  slug: string,
+  event: 'scan' | 'view'
+): Promise<StoredDynamicLinkRecord | null> {
+  const clean = slug.trim().toLowerCase();
+  const existing = await findDynamicLinkBySlug(clean);
+  if (!existing || !existing.active) return null;
+
+  const now = new Date().toISOString();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    if (event === 'scan') {
+      await executeD1Query(
+        'UPDATE dynamic_links SET scan_count = COALESCE(scan_count, 0) + 1, last_scanned_at = ? WHERE id = ?',
+        [now, existing.id]
+      );
+      return {
+        ...existing,
+        scanCount: existing.scanCount + 1,
+        lastScannedAt: now,
+      };
+    }
+    await executeD1Query(
+      'UPDATE dynamic_links SET view_count = COALESCE(view_count, 0) + 1, last_viewed_at = ? WHERE id = ?',
+      [now, existing.id]
+    );
+    return {
+      ...existing,
+      viewCount: existing.viewCount + 1,
+      lastViewedAt: now,
+    };
+  }
+
+  const store = readLocalStore();
+  let updatedRecord: StoredDynamicLinkRecord | null = null;
+  store.dynamicLinks = store.dynamicLinks.map((raw) => {
+    const item = normalizeDynamicRecord(raw);
+    if (item.id !== existing.id) return item;
+    updatedRecord =
+      event === 'scan'
+        ? { ...item, scanCount: item.scanCount + 1, lastScannedAt: now }
+        : { ...item, viewCount: item.viewCount + 1, lastViewedAt: now };
+    return updatedRecord;
+  });
+  if (updatedRecord) {
+    writeLocalStore(store);
+  }
+  return updatedRecord;
+}
+

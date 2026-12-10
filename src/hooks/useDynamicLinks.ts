@@ -1,34 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { DynamicQrLink } from '../types/barcode';
-
-const STORAGE_KEY = 'gariskode_dynamic_links_v1';
-
-const INITIAL_DYNAMIC_LINKS: DynamicQrLink[] = [
-  {
-    id: 'dyn-seed-1',
-    slug: 'menu-kopi',
-    title: 'Menu Digital Kedai Kopi',
-    targetUrl: 'https://gariskode.my.id/menu/kopi-nusantara',
-    note: 'Tujuan tautan ini bisa diubah sewaktu-waktu tanpa mencetak ulang QR Code.',
-    active: true,
-    scanCount: 14,
-    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 48).toISOString(),
-    updatedAt: new Date(Date.now() - 1000 * 60 * 30).toISOString(),
-    lastScannedAt: new Date(Date.now() - 1000 * 60 * 25).toISOString(),
-  },
-  {
-    id: 'dyn-seed-2',
-    slug: 'promo-toko',
-    title: 'Katalog Promo Musiman',
-    targetUrl: 'https://gariskode.my.id/promo/akhir-tahun',
-    note: 'Arahkan ke halaman promo baru setiap bulan memakai QR stiker yang sama.',
-    active: true,
-    scanCount: 7,
-    createdAt: new Date(Date.now() - 1000 * 60 * 60 * 72).toISOString(),
-    updatedAt: new Date(Date.now() - 1000 * 60 * 60 * 6).toISOString(),
-    lastScannedAt: null,
-  },
-];
+import type {
+  AuthUser,
+  DynamicQrContentType,
+  DynamicQrCreatorStats,
+  DynamicQrLink,
+  FeatureKey,
+  PublicDynamicQrResolution,
+} from '../types/barcode';
+import { parseApiJson } from '../utils/apiClient';
 
 export function sanitizeSlug(raw: string): string {
   return raw
@@ -48,28 +27,53 @@ export function generateRandomSlug(): string {
   return `gk-${suffix}`;
 }
 
-function loadDynamicLinks(): DynamicQrLink[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL_DYNAMIC_LINKS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return INITIAL_DYNAMIC_LINKS;
-    return parsed;
-  } catch {
-    return INITIAL_DYNAMIC_LINKS;
-  }
+export interface UpsertDynamicLinkPayload {
+  slug: string;
+  title: string;
+  contentType: DynamicQrContentType;
+  targetUrl: string;
+  pdfFileId?: string | null;
+  pdfFileName?: string | null;
+  pdfFileSize?: number | null;
+  note?: string;
+  active?: boolean;
 }
 
-export function useDynamicLinks() {
-  const [links, setLinks] = useState<DynamicQrLink[]>(() => loadDynamicLinks());
+export function useDynamicLinks(
+  user: AuthUser | null,
+  onRequirePremium?: (key: FeatureKey) => void
+) {
+  const [links, setLinks] = useState<DynamicQrLink[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  const refreshLinks = useCallback(async () => {
+    if (!user) {
+      setLinks([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch('/api/dynamic-links', { credentials: 'include' });
+      if (!res.ok) {
+        setLinks([]);
+        return;
+      }
+      const data = await parseApiJson<{ items?: DynamicQrLink[] }>(res);
+      setLinks(Array.isArray(data.items) ? data.items : []);
+    } catch {
+      // Keep existing state on transient network failure
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(links));
-    } catch {
-      // Ignore storage quota error
+    if (!user) {
+      setLinks([]);
+      return;
     }
-  }, [links]);
+    void refreshLinks();
+  }, [user, refreshLinks]);
 
   const getBySlug = useCallback(
     (slug: string): DynamicQrLink | undefined => {
@@ -80,96 +84,141 @@ export function useDynamicLinks() {
   );
 
   const upsertLink = useCallback(
-    (payload: {
-      slug: string;
-      title: string;
-      targetUrl: string;
-      note?: string;
-      active?: boolean;
-    }): DynamicQrLink => {
-      const cleanSlug = sanitizeSlug(payload.slug) || generateRandomSlug();
-      const now = new Date().toISOString();
-      let savedRecord: DynamicQrLink = {
-        id: `dyn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        slug: cleanSlug,
-        title: payload.title.trim() || `Tautan ${cleanSlug}`,
-        targetUrl: payload.targetUrl.trim() || 'https://gariskode.my.id',
-        note: payload.note?.trim() || '',
-        active: payload.active ?? true,
-        scanCount: 0,
-        createdAt: now,
-        updatedAt: now,
-        lastScannedAt: null,
-      };
+    async (payload: UpsertDynamicLinkPayload): Promise<DynamicQrLink> => {
+      const res = await fetch('/api/dynamic-links', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseApiJson<{
+        item?: DynamicQrLink;
+        error?: string;
+        code?: string;
+      }>(res);
 
+      if (res.status === 403 && data.code === 'PREMIUM_REQUIRED') {
+        onRequirePremium?.('studio_qr_dynamic');
+        throw new Error(data.error || 'Fitur QR Dinamis khusus pengguna Premium.');
+      }
+      if (!res.ok || !data.item) {
+        throw new Error(data.error || 'Gagal menyimpan QR Dinamis.');
+      }
+
+      const saved = data.item;
       setLinks((prev) => {
-        const idx = prev.findIndex((item) => item.slug.toLowerCase() === cleanSlug);
+        const idx = prev.findIndex((item) => item.id === saved.id || item.slug === saved.slug);
         if (idx >= 0) {
-          const existing = prev[idx];
-          savedRecord = {
-            ...existing,
-            title: payload.title.trim() || existing.title,
-            targetUrl: payload.targetUrl.trim() || existing.targetUrl,
-            note: payload.note !== undefined ? payload.note.trim() : existing.note,
-            active: payload.active ?? existing.active,
-            updatedAt: now,
-          };
           const next = [...prev];
-          next[idx] = savedRecord;
+          next[idx] = saved;
           return next;
         }
-        return [savedRecord, ...prev];
+        return [saved, ...prev];
       });
+      return saved;
+    },
+    [onRequirePremium]
+  );
 
-      return savedRecord;
+  const toggleActive = useCallback(async (slug: string): Promise<DynamicQrLink> => {
+    const clean = sanitizeSlug(slug);
+    const res = await fetch(`/api/dynamic-links/${encodeURIComponent(clean)}/toggle`, {
+      method: 'PATCH',
+      credentials: 'include',
+    });
+    const data = await parseApiJson<{ item?: DynamicQrLink; error?: string }>(res);
+    if (!res.ok || !data.item) {
+      throw new Error(data.error || 'Gagal mengubah status QR Dinamis.');
+    }
+    const updated = data.item;
+    setLinks((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    return updated;
+  }, []);
+
+  const removeLink = useCallback(async (id: string): Promise<void> => {
+    const res = await fetch(`/api/dynamic-links/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    const data = await parseApiJson<{ ok?: boolean; error?: string }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menghapus QR Dinamis.');
+    }
+    setLinks((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const resolvePublicLink = useCallback(
+    async (slug: string): Promise<PublicDynamicQrResolution | null> => {
+      const clean = sanitizeSlug(slug);
+      if (!clean) return null;
+      try {
+        const res = await fetch(`/api/dynamic-links/public/${encodeURIComponent(clean)}`, {
+          credentials: 'include',
+        });
+        if (!res.ok) return null;
+        const data = await parseApiJson<{ link?: PublicDynamicQrResolution }>(res);
+        return data.link ?? null;
+      } catch {
+        return null;
+      }
     },
     []
   );
 
-  const toggleActive = useCallback((slug: string) => {
-    const clean = sanitizeSlug(slug);
-    setLinks((prev) =>
-      prev.map((item) =>
-        item.slug === clean
-          ? { ...item, active: !item.active, updatedAt: new Date().toISOString() }
-          : item
-      )
-    );
-  }, []);
+  const trackPublicEvent = useCallback(
+    async (
+      slug: string,
+      event: 'scan' | 'view'
+    ): Promise<DynamicQrCreatorStats | null> => {
+      const clean = sanitizeSlug(slug);
+      if (!clean) return null;
+      try {
+        const res = await fetch(`/api/dynamic-links/public/${encodeURIComponent(clean)}/track`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ event }),
+        });
+        if (!res.ok) return null;
+        const data = await parseApiJson<{
+          ok?: boolean;
+          stats?: DynamicQrCreatorStats;
+        }>(res);
 
-  const recordScanBySlug = useCallback((slug: string): DynamicQrLink | null => {
-    const clean = sanitizeSlug(slug);
-    let matched: DynamicQrLink | null = null;
-    const now = new Date().toISOString();
-
-    setLinks((prev) =>
-      prev.map((item) => {
-        if (item.slug.toLowerCase() === clean) {
-          const updated: DynamicQrLink = {
-            ...item,
-            scanCount: item.scanCount + 1,
-            lastScannedAt: now,
-          };
-          matched = updated;
-          return updated;
+        if (data.stats) {
+          const freshStats = data.stats;
+          setLinks((prev) =>
+            prev.map((item) =>
+              item.slug.toLowerCase() === clean
+                ? {
+                    ...item,
+                    scanCount: freshStats.scanCount,
+                    viewCount: freshStats.viewCount,
+                    lastScannedAt: freshStats.lastScannedAt,
+                    lastViewedAt: freshStats.lastViewedAt,
+                  }
+                : item
+            )
+          );
+          return freshStats;
         }
-        return item;
-      })
-    );
-
-    return matched;
-  }, []);
-
-  const removeLink = useCallback((id: string) => {
-    setLinks((prev) => prev.filter((item) => item.id !== id));
-  }, []);
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
 
   return {
     links,
+    loading,
+    refreshLinks,
     getBySlug,
     upsertLink,
     toggleActive,
-    recordScanBySlug,
     removeLink,
+    resolvePublicLink,
+    trackPublicEvent,
   };
 }

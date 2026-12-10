@@ -16,26 +16,36 @@ import {
   createPasswordResetRecord,
   createUserNotification,
   deleteUserBarcode,
+  deleteUserDynamicLink,
+  findDynamicLinkBySlug,
   findUserByEmail,
   findUserById,
+  getPdfFileById,
   getSiteSettings,
   isCloudflareD1Configured,
   isEnvPinnedAdmin,
+  isValidPdfFileId,
   listAllUsers,
+  listUserDynamicLinks,
   listUserNotifications,
   listUserSavedBarcodes,
   markAllUserNotificationsRead,
   markUserNotificationRead,
   resolveEffectiveRole,
+  savePdfFile,
   saveSiteSettings,
   saveUserBarcode,
   toPublicUser,
+  toggleUserDynamicLinkActive,
+  trackDynamicLinkEvent,
   updateUserName,
   updateUserPasswordHash,
   updateUserRole,
   updateUserSubscription,
   upsertGoogleUser,
+  upsertUserDynamicLink,
   verifyAndConsumePasswordReset,
+  type StoredDynamicLinkRecord,
 } from './server/cloudflareStore.ts';
 import {
   calculatePremiumExpirationIso,
@@ -1116,6 +1126,453 @@ app.delete('/api/user-data/history', requireAllowedOrigin, async (req, res) => {
   } catch (err) {
     console.error('Clear user history error:', err);
     res.status(500).json({ error: 'Gagal mengosongkan riwayat.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PDF FILE UPLOAD & HOSTING (Static & Dynamic QR PDF Support)
+// ---------------------------------------------------------------------------
+
+const MAX_PDF_BYTES = 5 * 1024 * 1024; // 5 MB
+
+function isPdfMagicHeader(buf: Buffer): boolean {
+  return (
+    buf.length >= 5 &&
+    buf[0] === 0x25 && // %
+    buf[1] === 0x50 && // P
+    buf[2] === 0x44 && // D
+    buf[3] === 0x46 && // F
+    buf[4] === 0x2d // -
+  );
+}
+
+function sanitizeDynamicSlugServer(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28);
+}
+
+function validateDynamicTargetUrl(raw: unknown, contentType: 'url' | 'pdf'): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  if (contentType === 'pdf' && /^\/api\/pdf-files\/pdf_[a-zA-Z0-9_-]{8,48}$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function toOwnerDynamicLinkDto(item: StoredDynamicLinkRecord) {
+  return {
+    id: item.id,
+    slug: item.slug,
+    title: item.title,
+    contentType: item.contentType,
+    targetUrl: item.targetUrl,
+    pdfFileId: item.pdfFileId,
+    pdfFileName: item.pdfFileName,
+    pdfFileSize: item.pdfFileSize,
+    note: item.note,
+    active: item.active,
+    scanCount: item.scanCount,
+    viewCount: item.viewCount,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    lastScannedAt: item.lastScannedAt,
+    lastViewedAt: item.lastViewedAt,
+  };
+}
+
+function toPublicDynamicLinkDto(item: StoredDynamicLinkRecord, isOwner: boolean) {
+  const base = {
+    slug: item.slug,
+    title: item.title,
+    contentType: item.contentType,
+    targetUrl: item.targetUrl,
+    pdfFileId: item.pdfFileId,
+    pdfFileName: item.pdfFileName,
+    pdfFileSize: item.pdfFileSize,
+    note: item.note,
+    active: item.active,
+    isOwner,
+  };
+  if (isOwner) {
+    return {
+      ...base,
+      stats: {
+        scanCount: item.scanCount,
+        viewCount: item.viewCount,
+        lastScannedAt: item.lastScannedAt,
+        lastViewedAt: item.lastViewedAt,
+      },
+    };
+  }
+  // Strictly omit scan/view statistics and creator identity for non-owners
+  return base;
+}
+
+const pdfRawParser = express.raw({ type: 'application/pdf', limit: '5mb' });
+
+app.post(
+  '/api/pdf-files',
+  requireAllowedOrigin,
+  (req: Request, res: Response, next: NextFunction) => {
+    pdfRawParser(req, res, (err?: unknown) => {
+      if (err) {
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status)
+            : 400;
+        if (status === 413) {
+          res.status(413).json({ error: 'Ukuran berkas PDF melebihi batas maksimal 5 MB.' });
+          return;
+        }
+        res.status(400).json({ error: 'Gagal membaca berkas PDF yang diunggah.' });
+        return;
+      }
+      next();
+    });
+  },
+  async (req, res) => {
+    try {
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!bodyBuf || bodyBuf.length === 0) {
+        res.status(400).json({ error: 'Berkas PDF kosong atau format Content-Type tidak sesuai.' });
+        return;
+      }
+      if (bodyBuf.length > MAX_PDF_BYTES) {
+        res.status(413).json({ error: 'Ukuran berkas PDF melebihi batas maksimal 5 MB.' });
+        return;
+      }
+      if (!isPdfMagicHeader(bodyBuf)) {
+        res.status(400).json({ error: 'Berkas tidak valid. Pastikan file benar-benar dokumen PDF (.pdf).' });
+        return;
+      }
+
+      const sessionUser = await resolveAuthenticatedUser(req);
+      const rawNameHeader = req.get('x-file-name') || 'dokumen.pdf';
+      let decodedName = 'dokumen.pdf';
+      try {
+        decodedName = decodeURIComponent(rawNameHeader);
+      } catch {
+        decodedName = rawNameHeader;
+      }
+
+      const saved = await savePdfFile({
+        userId: sessionUser?.id ?? null,
+        filename: decodedName,
+        bytes: bodyBuf,
+      });
+
+      res.status(201).json({
+        file: {
+          id: saved.id,
+          filename: saved.filename,
+          sizeBytes: saved.sizeBytes,
+          url: `/api/pdf-files/${saved.id}`,
+          createdAt: saved.createdAt,
+        },
+      });
+    } catch (err) {
+      console.error('Upload PDF error:', err);
+      res.status(500).json({
+        error: err instanceof D1ConfigError ? err.message : 'Gagal mengunggah berkas PDF.',
+      });
+    }
+  }
+);
+
+app.get('/api/pdf-files/:id', async (req, res) => {
+  try {
+    const id = req.params['id'] || '';
+    if (!isValidPdfFileId(id)) {
+      res.status(400).json({ error: 'ID berkas PDF tidak valid.' });
+      return;
+    }
+
+    const found = await getPdfFileById(id);
+    if (!found) {
+      res.status(404).json({ error: 'Berkas PDF tidak ditemukan.' });
+      return;
+    }
+
+    const download = req.query['download'] === '1';
+    const asciiSafeName = found.record.filename
+      .replace(/[^\x20-\x7E]/g, '_')
+      .replace(/["\\]/g, '_');
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader(
+      'Content-Disposition',
+      `${download ? 'attachment' : 'inline'}; filename="${asciiSafeName}"`
+    );
+    res.status(200).send(found.bytes);
+  } catch (err) {
+    console.error('Serve PDF error:', err);
+    res.status(500).json({ error: 'Gagal memuat berkas PDF.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// DYNAMIC QR LINKS & CREATOR-ONLY SCAN/VIEW ANALYTICS
+// ---------------------------------------------------------------------------
+
+app.get('/api/dynamic-links', async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Masuk akun untuk melihat daftar dan statistik QR Dinamis Anda.' });
+      return;
+    }
+    const items = await listUserDynamicLinks(user.id);
+    res.json({ items: items.map(toOwnerDynamicLinkDto) });
+  } catch (err) {
+    console.error('List dynamic links error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memuat daftar QR Dinamis.',
+    });
+  }
+});
+
+app.post('/api/dynamic-links', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Silakan masuk akun terlebih dahulu untuk menyimpan QR Dinamis.' });
+      return;
+    }
+
+    const settings = await getSiteSettings();
+    const publicUser = toPublicUser(user);
+    if (settings.featureAccess.studio_qr_dynamic === 'premium' && !publicUser.isPremiumActive) {
+      res.status(403).json({
+        error: 'Fitur QR Code Dinamis khusus pengguna Premium.',
+        code: 'PREMIUM_REQUIRED',
+        featureKey: 'studio_qr_dynamic',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      slug?: unknown;
+      title?: unknown;
+      contentType?: unknown;
+      targetUrl?: unknown;
+      pdfFileId?: unknown;
+      pdfFileName?: unknown;
+      pdfFileSize?: unknown;
+      note?: unknown;
+      active?: unknown;
+    };
+
+    const slug = sanitizeDynamicSlugServer(body.slug);
+    if (!slug || slug.length < 2) {
+      res.status(400).json({ error: 'Slug QR Dinamis minimal 2 karakter (huruf, angka, atau tanda hubung).' });
+      return;
+    }
+
+    const contentType: 'url' | 'pdf' = body.contentType === 'pdf' ? 'pdf' : 'url';
+    let pdfFileId: string | null = null;
+    let pdfFileName: string | null = null;
+    let pdfFileSize: number | null = null;
+
+    if (contentType === 'pdf') {
+      if (typeof body.pdfFileId === 'string' && body.pdfFileId.trim()) {
+        const cleanId = body.pdfFileId.trim();
+        if (!isValidPdfFileId(cleanId)) {
+          res.status(400).json({ error: 'ID berkas PDF tidak valid.' });
+          return;
+        }
+        const pdfFound = await getPdfFileById(cleanId);
+        if (!pdfFound) {
+          res.status(404).json({ error: 'Berkas PDF yang dipilih tidak ditemukan di server.' });
+          return;
+        }
+        pdfFileId = pdfFound.record.id;
+        pdfFileName = pdfFound.record.filename;
+        pdfFileSize = pdfFound.record.sizeBytes;
+      } else {
+        pdfFileName =
+          typeof body.pdfFileName === 'string' && body.pdfFileName.trim()
+            ? body.pdfFileName.trim().slice(0, 120)
+            : null;
+        pdfFileSize =
+          typeof body.pdfFileSize === 'number' && Number.isFinite(body.pdfFileSize) && body.pdfFileSize > 0
+            ? Math.round(body.pdfFileSize)
+            : null;
+      }
+    }
+
+    const rawTarget =
+      contentType === 'pdf' && pdfFileId ? `/api/pdf-files/${pdfFileId}` : body.targetUrl;
+    const validTargetUrl = validateDynamicTargetUrl(rawTarget, contentType);
+    if (!validTargetUrl) {
+      res.status(400).json({
+        error:
+          contentType === 'pdf'
+            ? 'Unggah file PDF atau masukkan URL PDF yang valid (https:// atau http://).'
+            : 'Masukkan URL tujuan yang valid (diawali https:// atau http://).',
+      });
+      return;
+    }
+
+    const title =
+      typeof body.title === 'string' && body.title.trim()
+        ? body.title.trim().slice(0, 100)
+        : contentType === 'pdf' && pdfFileName
+          ? pdfFileName
+          : `Tautan ${slug}`;
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 260) : '';
+    const active = typeof body.active === 'boolean' ? body.active : undefined;
+
+    const result = await upsertUserDynamicLink(user.id, {
+      slug,
+      title,
+      contentType,
+      targetUrl: validTargetUrl,
+      pdfFileId,
+      pdfFileName,
+      pdfFileSize,
+      note,
+      active,
+    });
+
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.reason });
+      return;
+    }
+
+    res.status(200).json({ item: toOwnerDynamicLinkDto(result.record) });
+  } catch (err) {
+    console.error('Upsert dynamic link error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal menyimpan QR Dinamis.',
+    });
+  }
+});
+
+app.patch('/api/dynamic-links/:slug/toggle', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Autentikasi diperlukan.' });
+      return;
+    }
+    const slug = sanitizeDynamicSlugServer(req.params['slug']);
+    if (!slug) {
+      res.status(400).json({ error: 'Slug tidak valid.' });
+      return;
+    }
+    const updated = await toggleUserDynamicLinkActive(user.id, slug);
+    if (!updated) {
+      res.status(404).json({ error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' });
+      return;
+    }
+    res.json({ item: toOwnerDynamicLinkDto(updated) });
+  } catch (err) {
+    console.error('Toggle dynamic link error:', err);
+    res.status(500).json({ error: 'Gagal mengubah status QR Dinamis.' });
+  }
+});
+
+app.delete('/api/dynamic-links/:id', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Autentikasi diperlukan.' });
+      return;
+    }
+    const id = req.params['id'] || '';
+    if (!id) {
+      res.status(400).json({ error: 'ID QR Dinamis tidak valid.' });
+      return;
+    }
+    const deleted = await deleteUserDynamicLink(user.id, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete dynamic link error:', err);
+    res.status(500).json({ error: 'Gagal menghapus QR Dinamis.' });
+  }
+});
+
+app.get('/api/dynamic-links/public/:slug', async (req, res) => {
+  try {
+    const slug = sanitizeDynamicSlugServer(req.params['slug']);
+    if (!slug) {
+      res.status(400).json({ error: 'Slug tidak valid.' });
+      return;
+    }
+    const record = await findDynamicLinkBySlug(slug);
+    if (!record) {
+      res.status(404).json({ error: 'QR Dinamis tidak ditemukan.' });
+      return;
+    }
+    const sessionUser = await resolveAuthenticatedUser(req);
+    const isOwner = Boolean(sessionUser && sessionUser.id === record.userId);
+    res.json({ link: toPublicDynamicLinkDto(record, isOwner) });
+  } catch (err) {
+    console.error('Public resolve dynamic link error:', err);
+    res.status(500).json({ error: 'Gagal memuat tujuan QR Dinamis.' });
+  }
+});
+
+app.post('/api/dynamic-links/public/:slug/track', requireAllowedOrigin, async (req, res) => {
+  try {
+    const slug = sanitizeDynamicSlugServer(req.params['slug']);
+    if (!slug) {
+      res.status(400).json({ error: 'Slug tidak valid.' });
+      return;
+    }
+    const body = (req.body || {}) as { event?: unknown };
+    const event = body.event === 'view' ? 'view' : body.event === 'scan' ? 'scan' : null;
+    if (!event) {
+      res.status(400).json({ error: 'Tipe event pelacakan harus scan atau view.' });
+      return;
+    }
+
+    const updated = await trackDynamicLinkEvent(slug, event);
+    if (!updated) {
+      res.json({ ok: false });
+      return;
+    }
+
+    const sessionUser = await resolveAuthenticatedUser(req);
+    const isOwner = Boolean(sessionUser && sessionUser.id === updated.userId);
+    if (isOwner) {
+      res.json({
+        ok: true,
+        stats: {
+          scanCount: updated.scanCount,
+          viewCount: updated.viewCount,
+          lastScannedAt: updated.lastScannedAt,
+          lastViewedAt: updated.lastViewedAt,
+        },
+      });
+      return;
+    }
+    // Never expose scan/view statistics to visitors who are not the creator
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Track dynamic link event error:', err);
+    res.status(500).json({ error: 'Gagal mencatat statistik QR Dinamis.' });
   }
 });
 

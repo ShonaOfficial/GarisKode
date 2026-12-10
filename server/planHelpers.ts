@@ -50,7 +50,7 @@ export const FEATURE_CATALOG: FeatureDefinition[] = [
   {
     key: 'studio_qr_dynamic',
     label: 'QR Code Dinamis',
-    description: 'Slug pendek dan URL tujuan yang bisa diubah kapan saja.',
+    description: 'Slug pendek, tujuan URL atau file PDF yang bisa diubah kapan saja, serta lacak statistik Scan & View khusus pembuat.',
     group: 'studio',
     defaultAccess: 'premium',
   },
