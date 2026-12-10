@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DEFAULT_BARCODE_CONFIG } from '../data/barcodePresets';
-import type { BarcodeConfig, SavedBarcodeItem } from '../types/barcode';
+import type { AuthUser, BarcodeConfig, SavedBarcodeItem } from '../types/barcode';
 
 const STORAGE_KEY = 'gariskode_saved_history_v1';
 
@@ -11,7 +11,7 @@ const INITIAL_EXAMPLES: SavedBarcodeItem[] = [
     createdAt: new Date(Date.now() - 1000 * 60 * 45).toISOString(),
     config: {
       ...DEFAULT_BARCODE_CONFIG,
-      value: 'https://gariskode.id/menu/kopi-nusantara',
+      value: 'https://gariskode.my.id/menu/kopi-nusantara',
       format: 'QRCODE',
       lineColor: '#14532D',
       background: '#F7FBF8',
@@ -99,36 +99,102 @@ function loadFromStorage(): SavedBarcodeItem[] {
   }
 }
 
-export function useBarcodeHistory() {
-  const [items, setItems] = useState<SavedBarcodeItem[]>(() => loadFromStorage());
+export function useBarcodeHistory(user: AuthUser | null = null) {
+  const [guestItems, setGuestItems] = useState<SavedBarcodeItem[]>(() => loadFromStorage());
+  const [accountItems, setAccountItems] = useState<SavedBarcodeItem[] | null>(null);
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(guestItems));
     } catch {
       // Ignore storage quota errors gracefully
     }
-  }, [items]);
+  }, [guestItems]);
 
-  const saveItem = useCallback((config: BarcodeConfig, customLabel?: string) => {
-    const label = customLabel?.trim() || `${config.format} — ${config.value}`;
-    const newItem: SavedBarcodeItem = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      label,
-      createdAt: new Date().toISOString(),
-      config: { ...config },
+  useEffect(() => {
+    if (!user) {
+      setAccountItems(null);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/user-data/history', { credentials: 'include' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { items?: SavedBarcodeItem[] };
+        if (!cancelled && Array.isArray(data.items)) {
+          setAccountItems(
+            data.items.map((item) => ({
+              ...item,
+              config: { ...DEFAULT_BARCODE_CONFIG, ...item.config },
+            }))
+          );
+        }
+      } catch {
+        // Fallback silently to local items
+      }
+    })();
+
+    return () => {
+      cancelled = true;
     };
-    setItems((prev) => [newItem, ...prev]);
-    return newItem;
-  }, []);
+  }, [user]);
 
-  const removeItem = useCallback((id: string) => {
-    setItems((prev) => prev.filter((item) => item.id !== id));
-  }, []);
+  const items = user && accountItems !== null ? accountItems : guestItems;
+
+  const saveItem = useCallback(
+    (config: BarcodeConfig, customLabel?: string) => {
+      const label = customLabel?.trim() || `${config.format} — ${config.value}`;
+      const newItem: SavedBarcodeItem = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        label,
+        createdAt: new Date().toISOString(),
+        config: { ...config },
+      };
+
+      if (user) {
+        setAccountItems((prev) => [newItem, ...(prev ?? [])]);
+        void fetch('/api/user-data/history', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newItem),
+        });
+      } else {
+        setGuestItems((prev) => [newItem, ...prev]);
+      }
+      return newItem;
+    },
+    [user]
+  );
+
+  const removeItem = useCallback(
+    (id: string) => {
+      if (user) {
+        setAccountItems((prev) => (prev ?? []).filter((item) => item.id !== id));
+        void fetch(`/api/user-data/history/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+          credentials: 'include',
+        });
+      } else {
+        setGuestItems((prev) => prev.filter((item) => item.id !== id));
+      }
+    },
+    [user]
+  );
 
   const clearAll = useCallback(() => {
-    setItems([]);
-  }, []);
+    if (user) {
+      setAccountItems([]);
+      void fetch('/api/user-data/history', {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+    } else {
+      setGuestItems([]);
+    }
+  }, [user]);
 
   return { items, saveItem, removeItem, clearAll };
 }

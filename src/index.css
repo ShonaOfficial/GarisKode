@@ -50,6 +50,9 @@
   --accent-hover: #5B47F0;
   --accent-text: #FFFFFF;
   --accent-soft: rgba(109, 93, 246, 0.12);
+  --accent-readable: #5B47F0;
+  --brand-gradient: linear-gradient(90deg, #4F46E5 0%, #6D5DF6 55%, #7C3AED 100%);
+  --stage-spotlight: radial-gradient(ellipse 68% 58% at 50% 50%, rgba(109, 93, 246, 0.12), rgba(56, 189, 248, 0.05) 48%, transparent 74%);
   --accent-shadow: 0 10px 24px -6px rgba(109, 93, 246, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.28);
   --divider: rgba(203, 213, 225, 0.65);
   --stage-bg: #F7F9FC;
@@ -100,6 +103,9 @@
   --accent-hover: #6D28D9;
   --accent-text: #FFFFFF;
   --accent-soft: rgba(124, 58, 237, 0.12);
+  --accent-readable: #6D28D9;
+  --brand-gradient: linear-gradient(90deg, #6D28D9 0%, #7C3AED 55%, #EC4899 100%);
+  --stage-spotlight: radial-gradient(ellipse 68% 58% at 50% 50%, rgba(124, 58, 237, 0.13), rgba(236, 72, 153, 0.06) 48%, transparent 74%);
   --accent-shadow: 0 10px 24px -6px rgba(124, 58, 237, 0.45);
   --divider: rgba(139, 92, 246, 0.16);
   --stage-bg: rgba(255, 255, 255, 0.5);
@@ -149,6 +155,9 @@
   --accent-hover: #9333EA;
   --accent-text: #FFFFFF;
   --accent-soft: rgba(168, 85, 247, 0.16);
+  --accent-readable: #C084FC;
+  --brand-gradient: linear-gradient(90deg, #38BDF8 0%, #A855F7 52%, #C084FC 100%);
+  --stage-spotlight: radial-gradient(ellipse 66% 58% at 50% 50%, rgba(168, 85, 247, 0.18), rgba(56, 189, 248, 0.09) 46%, transparent 74%);
   --accent-shadow: 0 10px 26px -8px rgba(168, 85, 247, 0.62);
   --divider: rgba(148, 163, 184, 0.15);
   --stage-bg: #0D1322;
@@ -233,6 +242,17 @@
   background: var(--mode-active-bg);
   color: var(--mode-active-text);
   box-shadow: var(--mode-active-shadow);
+}
+
+.ui-brand-gradient {
+  background-image: var(--brand-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.ui-stage-spotlight {
+  background-image: var(--stage-spotlight);
 }
 
 .ui-input {

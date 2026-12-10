@@ -1,0 +1,244 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AuthUser, StorageMode } from '../types/barcode';
+
+interface AuthState {
+  user: AuthUser | null;
+  loading: boolean;
+  storageMode: StorageMode;
+  googleOAuthConfigured: boolean;
+}
+
+export function useAuth() {
+  const [state, setState] = useState<AuthState>({
+    user: null,
+    loading: true,
+    storageMode: 'local-server',
+    googleOAuthConfigured: false,
+  });
+  const [googlePending, setGooglePending] = useState(false);
+
+  const popupRef = useRef<Window | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshSession = useCallback(async (): Promise<AuthUser | null> => {
+    try {
+      const res = await fetch('/api/auth/me', { credentials: 'include' });
+      if (!res.ok) {
+        setState((prev) => ({ ...prev, user: null, loading: false }));
+        return null;
+      }
+      const data = (await res.json()) as {
+        authenticated: boolean;
+        user: AuthUser | null;
+        storageMode?: StorageMode;
+        googleOAuthConfigured?: boolean;
+      };
+      setState({
+        user: data.authenticated ? data.user : null,
+        loading: false,
+        storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : 'local-server',
+        googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
+      });
+      return data.authenticated ? data.user : null;
+    } catch {
+      setState((prev) => ({ ...prev, loading: false }));
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSession();
+  }, [refreshSession]);
+
+  const registerWithEmail = useCallback(
+    async (payload: { name: string; email: string; password: string }) => {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        user?: AuthUser;
+        storageMode?: StorageMode;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Gagal membuat akun baru.');
+      }
+      setState((prev) => ({
+        ...prev,
+        user: data.user ?? null,
+        loading: false,
+        storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : prev.storageMode,
+      }));
+      return data.user;
+    },
+    []
+  );
+
+  const loginWithEmail = useCallback(
+    async (payload: { email: string; password: string }) => {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        user?: AuthUser;
+        storageMode?: StorageMode;
+        error?: string;
+      };
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Gagal masuk ke akun.');
+      }
+      setState((prev) => ({
+        ...prev,
+        user: data.user ?? null,
+        loading: false,
+        storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : prev.storageMode,
+      }));
+      return data.user;
+    },
+    []
+  );
+
+  const updateProfileName = useCallback(async (name: string) => {
+    const res = await fetch('/api/auth/profile', {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    const data = (await res.json()) as { user?: AuthUser; error?: string };
+    if (!res.ok || !data.user) {
+      throw new Error(data.error || 'Gagal memperbarui nama.');
+    }
+    setState((prev) => ({ ...prev, user: data.user ?? prev.user }));
+    return data.user;
+  }, []);
+
+  const logout = useCallback(async () => {
+    try {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } finally {
+      setState((prev) => ({ ...prev, user: null }));
+    }
+  }, []);
+
+  const startGoogleLogin = useCallback(
+    async (callbacks?: {
+      onSuccess?: (user: AuthUser | null) => void;
+      onError?: (message: string, needsConfig?: boolean) => void;
+    }) => {
+      setGooglePending(true);
+      try {
+        const res = await fetch('/api/auth/google/url', { credentials: 'include' });
+        const data = (await res.json()) as {
+          url?: string;
+          error?: string;
+          code?: string;
+        };
+
+        if (!res.ok || !data.url) {
+          setGooglePending(false);
+          callbacks?.onError?.(
+            data.error || 'Google OAuth belum siap.',
+            data.code === 'GOOGLE_OAUTH_NOT_CONFIGURED'
+          );
+          return;
+        }
+
+        const popup = window.open(
+          data.url,
+          'gariskode_google_oauth',
+          'width=540,height=680'
+        );
+        if (!popup) {
+          setGooglePending(false);
+          callbacks?.onError?.(
+            'Popup diblokir browser. Izinkan jendela popup untuk masuk dengan Google.'
+          );
+          return;
+        }
+
+        popupRef.current = popup;
+
+        const handleMessage = async (event: MessageEvent) => {
+          if (event.origin !== window.location.origin) return;
+          if (!popupRef.current || event.source !== popupRef.current) return;
+
+          if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+            cleanup();
+            const loggedUser = await refreshSession();
+            setGooglePending(false);
+            callbacks?.onSuccess?.(loggedUser);
+          } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+            cleanup();
+            setGooglePending(false);
+            callbacks?.onError?.(
+              typeof event.data.error === 'string'
+                ? event.data.error
+                : 'Autentikasi Google dibatalkan atau gagal.'
+            );
+          }
+        };
+
+        const cleanup = () => {
+          window.removeEventListener('message', handleMessage);
+          stopPolling();
+          popupRef.current = null;
+        };
+
+        window.addEventListener('message', handleMessage);
+        stopPolling();
+        pollTimerRef.current = window.setInterval(async () => {
+          if (!popup.closed) return;
+          cleanup();
+          const loggedUser = await refreshSession();
+          setGooglePending(false);
+          if (loggedUser) {
+            callbacks?.onSuccess?.(loggedUser);
+          }
+        }, 500);
+      } catch (err) {
+        setGooglePending(false);
+        callbacks?.onError?.(
+          err instanceof Error ? err.message : 'Gagal memulai login Google.'
+        );
+      }
+    },
+    [refreshSession, stopPolling]
+  );
+
+  useEffect(() => {
+    return () => {
+      stopPolling();
+    };
+  }, [stopPolling]);
+
+  return {
+    user: state.user,
+    loading: state.loading,
+    storageMode: state.storageMode,
+    googleOAuthConfigured: state.googleOAuthConfigured,
+    googlePending,
+    refreshSession,
+    registerWithEmail,
+    loginWithEmail,
+    startGoogleLogin,
+    updateProfileName,
+    logout,
+  };
+}

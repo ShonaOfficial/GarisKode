@@ -145,3 +145,24 @@ export interface ContrastAnalysis {
   label: string;
   hint: string;
 }
+
+export type StorageMode = 'cloudflare-d1' | 'local-server';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl: string | null;
+  provider: 'email' | 'google';
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  tone: 'success' | 'error' | 'info';
+  category: 'export' | 'scanner' | 'dynamic' | 'account' | 'system';
+  read: boolean;
+  createdAt: string;
+}

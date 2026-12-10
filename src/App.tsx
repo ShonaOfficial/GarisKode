@@ -8,6 +8,7 @@ import {
   ScanLine,
   XCircle,
 } from 'lucide-react';
+import { AccountModal } from './components/AccountModal';
 import { BatchView } from './components/BatchView';
 import { DynamicRedirectModal } from './components/DynamicRedirectModal';
 import { GuideView } from './components/GuideView';
@@ -16,9 +17,12 @@ import { ScannerView } from './components/ScannerView';
 import { StudioView } from './components/StudioView';
 import { TopBar } from './components/TopBar';
 import { DEFAULT_BARCODE_CONFIG } from './data/barcodePresets';
+import { useAuth } from './hooks/useAuth';
 import { useBarcodeHistory } from './hooks/useBarcodeHistory';
 import { useDynamicLinks } from './hooks/useDynamicLinks';
+import { useNotifications } from './hooks/useNotifications';
 import type {
+  AppNotification,
   AppView,
   BarcodeConfig,
   BarcodeFormat,
@@ -56,6 +60,41 @@ const MOBILE_NAV: { id: AppView; label: string; Icon: typeof LayoutGrid }[] = [
   { id: 'guide', label: 'Panduan', Icon: BookOpen },
 ];
 
+function inferNotificationMeta(
+  message: string,
+  tone: 'success' | 'error'
+): { title: string; category: AppNotification['category'] } {
+  const lower = message.toLowerCase();
+  if (lower.includes('unduh') || lower.includes('ekspor') || lower.includes('pdf') || lower.includes('zip') || lower.includes('salin')) {
+    return {
+      title: tone === 'error' ? 'Gagal Ekspor' : 'Ekspor Berhasil',
+      category: 'export',
+    };
+  }
+  if (lower.includes('pindai') || lower.includes('kloning') || lower.includes('kamera')) {
+    return {
+      title: tone === 'error' ? 'Pemindaian Gagal' : 'Pemindai Kode',
+      category: 'scanner',
+    };
+  }
+  if (lower.includes('dinamis') || lower.includes('slug')) {
+    return {
+      title: 'QR Dinamis',
+      category: 'dynamic',
+    };
+  }
+  if (lower.includes('akun') || lower.includes('masuk') || lower.includes('keluar') || lower.includes('profil')) {
+    return {
+      title: 'Akun Pengguna',
+      category: 'account',
+    };
+  }
+  return {
+    title: tone === 'error' ? 'Peringatan' : 'Informasi Studio',
+    category: 'system',
+  };
+}
+
 export default function App() {
   const [activeView, setActiveView] = useState<AppView>('studio');
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadSavedTheme());
@@ -63,6 +102,7 @@ export default function App() {
   const [pngScale, setPngScale] = useState<PngScale>(2);
   const [autoTestScanner, setAutoTestScanner] = useState(false);
   const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [, setRenderState] = useState<RenderResult>({
     valid: true,
     error: null,
@@ -71,7 +111,18 @@ export default function App() {
   });
   const [toast, setToast] = useState<ToastState | null>(null);
 
-  const { items: historyItems, saveItem, removeItem, clearAll } = useBarcodeHistory();
+  const auth = useAuth();
+  const { items: historyItems, saveItem, removeItem, clearAll } = useBarcodeHistory(auth.user);
+  const {
+    notifications,
+    unreadCount,
+    addNotification,
+    markAsRead,
+    markAllRead,
+    clearAll: clearNotifications,
+    refreshNotifications,
+  } = useNotifications(auth.user);
+
   const {
     links: dynamicLinks,
     getBySlug: getDynamicLinkBySlug,
@@ -111,9 +162,19 @@ export default function App() {
     }
   }, [uiTheme]);
 
-  const notify = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
-    setToast({ id: Date.now(), message, tone });
-  }, []);
+  const notify = useCallback(
+    (message: string, tone: 'success' | 'error' = 'success') => {
+      setToast({ id: Date.now(), message, tone });
+      const meta = inferNotificationMeta(message, tone);
+      void addNotification({
+        title: meta.title,
+        message,
+        tone,
+        category: meta.category,
+      });
+    },
+    [addNotification]
+  );
 
   useEffect(() => {
     if (!toast) return;
@@ -195,6 +256,24 @@ export default function App() {
     setActiveView('scanner');
   }, []);
 
+  const handleStartGoogleLogin = useCallback(() => {
+    void auth.startGoogleLogin({
+      onSuccess: (loggedUser) => {
+        setAccountModalOpen(false);
+        void refreshNotifications();
+        notify(
+          loggedUser
+            ? `Berhasil masuk dengan Google (${loggedUser.email}).`
+            : 'Berhasil masuk dengan Google.',
+          'success'
+        );
+      },
+      onError: (message) => {
+        notify(message, 'error');
+      },
+    });
+  }, [auth, notify, refreshNotifications]);
+
   const activeResolvedLink = resolvedDynamicSlug
     ? getDynamicLinkBySlug(resolvedDynamicSlug) ?? null
     : null;
@@ -207,6 +286,19 @@ export default function App() {
         uiTheme={uiTheme}
         onChangeTheme={setUiTheme}
         historyCount={historyItems.length}
+        notifications={notifications}
+        unreadNotifications={unreadCount}
+        onMarkNotificationRead={(id) => {
+          void markAsRead(id);
+        }}
+        onMarkAllNotificationsRead={() => {
+          void markAllRead();
+        }}
+        onClearNotifications={() => {
+          void clearNotifications();
+        }}
+        user={auth.user}
+        onOpenAccountModal={() => setAccountModalOpen(true)}
       />
 
       <main className="flex-1" key={activeView}>
@@ -274,7 +366,11 @@ export default function App() {
       <footer className="hidden md:block border-t ui-divider mt-10">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
           <span>GarisKode · Generator Barcode 1D & QR Code Statis/Dinamis</span>
-          <span>Pemrosesan 100% lokal di browser · Ekspor PNG, SVG, ZIP & PDF A4</span>
+          <span>
+            {auth.storageMode === 'cloudflare-d1'
+              ? 'Sinkronisasi Cloudflare D1 aktif · Ekspor PNG, SVG, ZIP & PDF A4'
+              : 'Pemrosesan lokal & siap Cloudflare D1 · Ekspor PNG, SVG, ZIP & PDF A4'}
+          </span>
         </div>
       </footer>
 
@@ -308,6 +404,22 @@ export default function App() {
           );
         })}
       </nav>
+
+      {/* Account Auth & Profile Modal */}
+      <AccountModal
+        open={accountModalOpen}
+        onClose={() => setAccountModalOpen(false)}
+        user={auth.user}
+        storageMode={auth.storageMode}
+        googleOAuthConfigured={auth.googleOAuthConfigured}
+        googlePending={auth.googlePending}
+        onLoginEmail={auth.loginWithEmail}
+        onRegisterEmail={auth.registerWithEmail}
+        onStartGoogleLogin={handleStartGoogleLogin}
+        onUpdateProfileName={auth.updateProfileName}
+        onLogout={auth.logout}
+        onNotify={notify}
+      />
 
       {/* Dynamic QR Redirect / Live Resolver Modal */}
       {resolvedDynamicSlug && (

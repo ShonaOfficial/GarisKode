@@ -80,7 +80,7 @@ export function getEncodedValue(config: BarcodeConfig): string {
       const origin =
         typeof window !== 'undefined' && window.location?.origin
           ? window.location.origin
-          : 'https://gariskode.id';
+          : 'https://gariskode.my.id';
       return `${origin}/?d=${slug}`;
     }
     return `${base}${slug}`;

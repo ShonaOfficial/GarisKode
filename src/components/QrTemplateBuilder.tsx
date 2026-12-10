@@ -41,7 +41,7 @@ export function QrTemplateBuilder({
   const [waMessage, setWaMessage] = useState('Halo, saya tertarik dengan produk ini.');
 
   // Email helper state
-  const [mailTo, setMailTo] = useState('halo@gariskode.id');
+  const [mailTo, setMailTo] = useState('halo@gariskode.my.id');
   const [mailSubject, setMailSubject] = useState('Permintaan Informasi Produk');
 
   const applyVCard = (next: {
@@ -154,7 +154,7 @@ export function QrTemplateBuilder({
             rows={3}
             value={value}
             onChange={(e) => onChangeValue(e.target.value)}
-            placeholder="https://gariskode.id/produk/GK-2026"
+            placeholder="https://gariskode.my.id/produk/GK-2026"
             spellCheck={false}
             className={`w-full px-3.5 py-2.5 font-mono text-base sm:text-sm rounded-xl ui-input ${
               !valid ? '!border-red-500' : ''

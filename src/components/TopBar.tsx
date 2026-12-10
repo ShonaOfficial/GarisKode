@@ -6,8 +6,10 @@ import {
   Moon,
   ScanBarcode,
   Sparkles,
+  User,
 } from 'lucide-react';
-import type { AppView, UiTheme } from '../types/barcode';
+import type { AppNotification, AppView, AuthUser, UiTheme } from '../types/barcode';
+import { NotificationsMenu } from './NotificationsMenu';
 
 interface TopBarProps {
   activeView: AppView;
@@ -15,6 +17,13 @@ interface TopBarProps {
   uiTheme: UiTheme;
   onChangeTheme: (next: UiTheme) => void;
   historyCount: number;
+  notifications: AppNotification[];
+  unreadNotifications: number;
+  onMarkNotificationRead: (id: string) => void;
+  onMarkAllNotificationsRead: () => void;
+  onClearNotifications: () => void;
+  user: AuthUser | null;
+  onOpenAccountModal: () => void;
 }
 
 const NAV_ITEMS: { id: AppView; label: string }[] = [
@@ -61,6 +70,13 @@ export function TopBar({
   uiTheme,
   onChangeTheme,
   historyCount,
+  notifications,
+  unreadNotifications,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onClearNotifications,
+  user,
+  onOpenAccountModal,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -95,137 +111,193 @@ export function TopBar({
     };
   }, [menuOpen]);
 
+  const userInitials = user
+    ? user.name
+        .split(' ')
+        .slice(0, 2)
+        .map((part) => part[0]?.toUpperCase() || '')
+        .join('')
+    : '';
+
   return (
     <header className="relative md:sticky top-0 z-30 ui-header">
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-4 sm:gap-8">
-        {/* Zone 1: Brand mark + single-line wordmark */}
+      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3 sm:gap-6">
+        {/* Zone 1: Brand mark + gradient wordmark */}
         <button
           type="button"
           onClick={() => onChangeView('studio')}
-          className="inline-flex items-center gap-2.5 min-h-[44px] font-display text-lg font-bold tracking-tight text-[var(--text-primary)] hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg"
+          className="inline-flex items-center gap-2.5 min-h-[44px] font-display text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg"
         >
           <span
             aria-hidden="true"
-            className="w-8 h-8 rounded-xl ui-btn-primary inline-flex items-center justify-center shrink-0"
+            className="w-9 h-9 rounded-xl ui-well border border-[var(--accent)]/40 inline-flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_var(--accent)]"
           >
-            <ScanBarcode className="w-4 h-4 text-white" />
+            <ScanBarcode className="w-[18px] h-[18px] text-[var(--accent-readable)]" />
           </span>
-          <span>GarisKode</span>
+          <span className="ui-brand-gradient">GarisKode</span>
         </button>
 
-        {/* Zone 2: Clean single-line navigation links on desktop */}
+        {/* Zone 2: Floating Segmented Navigation Capsule on Desktop */}
         <nav
           aria-label="Navigasi utama"
-          className="hidden md:flex items-center gap-6 lg:gap-8"
+          className="hidden md:flex items-center gap-1 p-1 rounded-2xl ui-well"
         >
           {NAV_ITEMS.map((item) => {
             const isActive = activeView === item.id;
-            const labelText =
-              item.id === 'history' && historyCount > 0
-                ? `${item.label} (${historyCount})`
-                : item.label;
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onChangeView(item.id)}
-                className={`relative py-2 text-sm font-medium transition-colors duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-sm ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs lg:text-[13px] font-semibold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                   isActive
-                    ? 'text-[var(--text-primary)] font-semibold'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    ? 'ui-mode-active'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--accent-soft)]/50'
                 }`}
               >
-                <span className="tabular-nums">{labelText}</span>
-                {isActive && (
+                {item.id === 'studio' && isActive && (
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{item.label}</span>
+                {item.id === 'history' && historyCount > 0 && (
                   <span
-                    aria-hidden="true"
-                    className="absolute inset-x-0 -bottom-[14px] h-[2px] rounded-full bg-[var(--accent)]"
-                  />
+                    className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold leading-none inline-flex items-center justify-center tabular-nums ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-[var(--accent)] text-white'
+                    }`}
+                  >
+                    {historyCount}
+                  </span>
                 )}
               </button>
             );
           })}
         </nav>
 
-        {/* Zone 3: Compact Theme Switcher Dropdown Menu */}
-        <div ref={menuContainerRef} className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            className="btn btn-sm h-10 min-h-0 px-3 sm:px-3.5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
-          >
-            <ActiveThemeIcon
-              className="w-4 h-4 text-[var(--accent)] shrink-0"
-              aria-hidden="true"
-            />
-            <span className="sm:hidden">{activeThemeMeta.shortLabel}</span>
-            <span className="hidden sm:inline">{activeThemeMeta.label}</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
-                menuOpen ? 'rotate-180' : ''
-              }`}
-              aria-hidden="true"
-            />
-          </button>
-
-          {menuOpen && (
-            <div
-              role="menu"
-              aria-label="Pilih tema antarmuka"
-              className="absolute right-0 mt-2 w-64 ui-dropdown rounded-2xl p-1.5 z-50 animate-fade-in"
+        {/* Zone 3: Theme Switcher + Notification Bell + User Account */}
+        <div className="flex items-center gap-2 shrink-0">
+          <div ref={menuContainerRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="btn btn-sm h-10 min-h-0 px-3 sm:px-3.5 text-xs sm:text-[13px] rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             >
-              <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
-                Gaya Tampilan
-              </div>
-              {THEME_MENU_ITEMS.map(({ id, label, desc, Icon }) => {
-                const isSelected = uiTheme === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isSelected}
-                    onClick={() => {
-                      onChangeTheme(id);
-                      setMenuOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+              <ActiveThemeIcon
+                className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">{activeThemeMeta.label}</span>
+              <span className="sm:hidden">{activeThemeMeta.shortLabel}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                  menuOpen ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                aria-label="Pilih tema antarmuka"
+                className="absolute right-0 mt-2 w-64 ui-dropdown rounded-2xl p-1.5 z-50 animate-fade-in"
+              >
+                <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                  Gaya Tampilan
+                </div>
+                {THEME_MENU_ITEMS.map(({ id, label, desc, Icon }) => {
+                  const isSelected = uiTheme === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isSelected}
+                      onClick={() => {
+                        onChangeTheme(id);
+                        setMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
                         isSelected
-                          ? 'ui-btn-primary text-white'
-                          : 'ui-well text-[var(--text-muted)]'
+                          ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-xs font-semibold text-[var(--text-primary)]">
-                        {label}
-                      </div>
-                      <div className="text-[11px] text-[var(--text-muted)] truncate">
-                        {desc}
-                      </div>
-                    </div>
-                    {isSelected && (
-                      <Check
-                        className="w-4 h-4 text-[var(--accent)] shrink-0"
+                      <span
                         aria-hidden="true"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          isSelected
+                            ? 'ui-btn-primary text-white'
+                            : 'ui-well text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          {label}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          {desc}
+                        </div>
+                      </div>
+                      {isSelected && (
+                        <Check
+                          className="w-4 h-4 text-[var(--accent)] shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <NotificationsMenu
+            notifications={notifications}
+            unreadCount={unreadNotifications}
+            onMarkAsRead={onMarkNotificationRead}
+            onMarkAllRead={onMarkAllNotificationsRead}
+            onClearAll={onClearNotifications}
+          />
+
+          <button
+            type="button"
+            onClick={onOpenAccountModal}
+            aria-label={user ? `Akun: ${user.name}` : 'Masuk atau buat akun'}
+            title={user ? `${user.name} (${user.email})` : 'Masuk / Buat Akun'}
+            className={`relative h-10 rounded-xl ui-btn flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+              user
+                ? 'px-2.5 gap-2 ui-btn-secondary border-[var(--accent)]/40'
+                : 'w-10 ui-btn-secondary'
+            }`}
+          >
+            {user ? (
+              <>
+                {user.avatarUrl ? (
+                  <img
+                    src={user.avatarUrl}
+                    alt={user.name}
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 rounded-lg object-cover shrink-0"
+                  />
+                ) : (
+                  <span className="w-6 h-6 rounded-lg ui-btn-primary text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0">
+                    {userInitials || 'U'}
+                  </span>
+                )}
+                <span className="hidden lg:inline text-xs font-semibold text-[var(--text-primary)] max-w-[96px] truncate">
+                  {user.name.split(' ')[0]}
+                </span>
+              </>
+            ) : (
+              <User className="w-4 h-4 text-[var(--text-primary)]" aria-hidden="true" />
+            )}
+          </button>
         </div>
       </div>
     </header>

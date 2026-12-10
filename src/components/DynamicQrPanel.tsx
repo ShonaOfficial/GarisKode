@@ -50,7 +50,7 @@ export function DynamicQrPanel({
     activeRecord?.title ?? 'Tautan Dinamis Baru'
   );
   const [targetDraft, setTargetDraft] = useState(
-    activeRecord?.targetUrl ?? 'https://gariskode.id/promo'
+    activeRecord?.targetUrl ?? 'https://gariskode.my.id/promo'
   );
   const [noteDraft, setNoteDraft] = useState(activeRecord?.note ?? '');
   const [showDomainInput, setShowDomainInput] = useState(false);
@@ -91,7 +91,7 @@ export function DynamicQrPanel({
     const saved = onSaveLink({
       slug: freshSlug,
       title: `QR Dinamis ${freshSlug}`,
-      targetUrl: 'https://gariskode.id',
+      targetUrl: 'https://gariskode.my.id',
       note: '',
       active: true,
     });

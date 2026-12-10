@@ -129,7 +129,7 @@ export function StudioView({
   const [lastQrValue, setLastQrValue] = useState<string>(
     config.format === 'QRCODE'
       ? config.value
-      : SYMBOLOGIES.find((s) => s.id === 'QRCODE')?.sampleValue ?? 'https://gariskode.id'
+      : SYMBOLOGIES.find((s) => s.id === 'QRCODE')?.sampleValue ?? 'https://gariskode.my.id'
   );
 
   useEffect(() => setBarHexDraft(config.lineColor), [config.lineColor]);
@@ -363,7 +363,7 @@ export function StudioView({
           format: 'QRCODE',
           value:
             SYMBOLOGIES.find((s) => s.id === 'QRCODE')?.sampleValue ??
-            'https://gariskode.id/produk/GK-2026',
+            'https://gariskode.my.id/produk/GK-2026',
         }
       : { ...DEFAULT_BARCODE_CONFIG };
     onChangeConfig(nextConfig);
@@ -398,25 +398,31 @@ export function StudioView({
 
   return (
     <div className="max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 md:pb-10">
-      {/* Centered Hero Studio Title & Subtitle */}
-      <div className="max-w-2xl mx-auto text-center mb-5 sm:mb-6 animate-fade-in">
-        <h1 className="font-display text-xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)] text-balance">
-          Studio Generator Barcode & QR Code
-        </h1>
-        <p className="mt-1.5 sm:mt-2 text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed max-w-md sm:max-w-xl mx-auto">
-          Buat barcode 1D maupun QR Code statis & dinamis dengan gradasi warna, logo sendiri, bingkai label, hingga cetak stiker A4.
-        </p>
+      {/* Studio Workspace Header */}
+      <div className="mb-5 sm:mb-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 animate-fade-in">
+        <div className="min-w-0">
+          <div className="text-[11px] sm:text-xs font-semibold text-[var(--accent-readable)] tracking-wide mb-1">
+            Studio Desain · Barcode 1D & QR Code 2D
+          </div>
+          <h1 className="font-display text-2xl sm:text-[30px] font-bold tracking-tight text-[var(--text-primary)] text-balance leading-tight">
+            Generator Barcode{' '}
+            <span className="ui-brand-gradient">&amp; QR Code Presisi</span>
+          </h1>
+          <p className="mt-1.5 text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed max-w-2xl">
+            Atur gradasi warna, logo tengah, bingkai CTA, hingga cetak stiker PDF A4 siap pakai.
+          </p>
+        </div>
 
-        {/* Full-Width High-Contrast Mode Switcher: Barcode 1D | QR Code */}
+        {/* High-Contrast Mode Switcher: Barcode 1D | QR Code */}
         <div
           role="group"
           aria-label="Pilih tipe kode"
-          className="mt-4 sm:mt-5 ui-well grid grid-cols-2 p-1.5 rounded-2xl gap-1.5 max-w-xl mx-auto"
+          className="ui-well grid grid-cols-2 p-1.5 rounded-2xl gap-1.5 w-full sm:w-[340px] lg:w-[320px] shrink-0"
         >
           <button
             type="button"
             onClick={() => handleSwitchMode('1d')}
-            className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
               !isQr
                 ? 'ui-mode-active'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -428,7 +434,7 @@ export function StudioView({
           <button
             type="button"
             onClick={() => handleSwitchMode('qr')}
-            className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
               isQr
                 ? 'ui-mode-active'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
@@ -447,8 +453,8 @@ export function StudioView({
           <div className="ui-panel rounded-2xl overflow-hidden">
             {/* Stage Top Toolbar: Always 1 clean row on mobile & desktop */}
             <div className="px-3.5 sm:px-5 py-3 border-b ui-divider flex items-center justify-between gap-2">
-              <div className="ui-well px-2.5 sm:px-3 py-1.5 rounded-xl flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-[var(--text-muted)] tabular-nums min-w-0 truncate">
-                <span className="font-semibold text-[var(--text-primary)] shrink-0">
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs text-[var(--text-muted)] tabular-nums min-w-0 truncate">
+                <span className="px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] border border-[var(--accent)]/35 font-semibold text-[var(--accent-readable)] shrink-0">
                   {isQr
                     ? config.qrMode === 'dynamic'
                       ? 'QR Dinamis'
@@ -457,22 +463,21 @@ export function StudioView({
                 </span>
                 {isQr && renderResult.valid && renderResult.matrixSize && (
                   <>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono font-medium text-[var(--accent)] shrink-0">
+                    <span className="font-mono font-medium text-[var(--accent-readable)] shrink-0">
                       {renderResult.matrixSize}×{renderResult.matrixSize}
                     </span>
+                    <span aria-hidden="true">·</span>
                   </>
                 )}
-                <span aria-hidden="true">·</span>
-                <span className="truncate">
+                <span className="truncate font-mono">
                   {renderResult.valid && renderResult.width > 0
-                    ? `${renderResult.width}×${renderResult.height}px`
+                    ? `${renderResult.width}×${renderResult.height} px`
                     : 'Tidak valid'}
                 </span>
                 <span aria-hidden="true" className="hidden sm:inline">
                   ·
                 </span>
-                <span className="hidden sm:inline shrink-0">{contrast.ratio}:1</span>
+                <span className="hidden sm:inline shrink-0 font-mono">{contrast.ratio}:1</span>
               </div>
 
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -539,10 +544,16 @@ export function StudioView({
               />
 
               <div
-                className={`min-h-[270px] sm:min-h-[380px] pt-10 pb-16 pl-8 pr-4 sm:pt-12 sm:pb-16 sm:px-14 flex items-center justify-center overflow-auto transition-colors duration-200 ${
+                className={`relative min-h-[280px] sm:min-h-[400px] pt-10 pb-16 pl-8 pr-4 sm:pt-12 sm:pb-16 sm:px-14 flex items-center justify-center overflow-auto transition-colors duration-200 ${
                   useCheckerSurface ? 'stage-checkerboard' : 'stage-dotgrid'
                 }`}
               >
+                {!useCheckerSurface && (
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 ui-stage-spotlight"
+                  />
+                )}
                 {renderResult.valid ? (
                   <div
                     className={`transition-transform duration-200 ease-out origin-center ${
@@ -632,7 +643,13 @@ export function StudioView({
                   )}
                 </div>
 
-                <div className="pointer-events-auto ui-panel min-h-[34px] px-3 py-1 rounded-xl flex items-center gap-1.5 text-[11px] sm:text-xs">
+                <div
+                  className={`pointer-events-auto min-h-[34px] px-3 py-1 rounded-xl flex items-center gap-1.5 text-[11px] sm:text-xs ${
+                    renderResult.valid && contrast.level === 'optimal'
+                      ? 'bg-emerald-500/12 border border-emerald-500/35 shadow-sm'
+                      : 'ui-panel'
+                  }`}
+                >
                   {!renderResult.valid ? (
                     <>
                       <XCircle className="w-3.5 h-3.5 text-red-500 shrink-0" aria-hidden="true" />
@@ -646,13 +663,13 @@ export function StudioView({
                         className="w-3.5 h-3.5 text-emerald-500 shrink-0"
                         aria-hidden="true"
                       />
-                      <span className="font-semibold text-[var(--text-primary)]">
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-300">
                         Siap Diunduh
                       </span>
-                      <span aria-hidden="true" className="hidden sm:inline text-[var(--text-muted)]">
+                      <span aria-hidden="true" className="hidden sm:inline text-emerald-600/70 dark:text-emerald-300/60">
                         ·
                       </span>
-                      <span className="hidden sm:inline text-[var(--text-muted)]">
+                      <span className="hidden sm:inline text-emerald-700/80 dark:text-emerald-200/80">
                         PNG · SVG · PDF · ZIP
                       </span>
                     </>

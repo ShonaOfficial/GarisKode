@@ -142,9 +142,9 @@ export const SYMBOLOGIES: SymbologyInfo[] = [
     shortDesc: 'Kode matriks dua dimensi berkapasitas besar untuk tautan, Wi-Fi, pembayaran, dan teks.',
     allowedChars: 'Teks bebas, URL, Wi-Fi, kontak, UTF-8',
     lengthRule: 'Hingga 2.953 byte (disarankan < 300 karakter agar mudah dipindai)',
-    sampleValue: 'https://gariskode.id/produk/GK-2026',
+    sampleValue: 'https://gariskode.my.id/produk/GK-2026',
     industry: 'Tautan web, menu digital, tiket, kemasan modern',
-    generateRandom: () => `https://gariskode.id/item/${randomDigits(6)}`,
+    generateRandom: () => `https://gariskode.my.id/item/${randomDigits(6)}`,
   },
 ];
 
@@ -321,7 +321,7 @@ export function getDefaultDynamicBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return `${window.location.origin}/?d=`;
   }
-  return 'https://gariskode.id/?d=';
+  return 'https://gariskode.my.id/?d=';
 }
 
 export const DEFAULT_BARCODE_CONFIG: BarcodeConfig = {
