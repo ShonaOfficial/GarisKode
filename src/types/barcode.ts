@@ -87,17 +87,54 @@ export interface BarcodeConfig {
   productMeta: string;
 }
 
+export type DynamicQrContentType = 'url' | 'pdf';
+
+export interface UploadedPdfFile {
+  id: string;
+  filename: string;
+  sizeBytes: number;
+  url: string;
+  createdAt: string;
+}
+
+export interface DynamicQrCreatorStats {
+  scanCount: number;
+  viewCount: number;
+  lastScannedAt: string | null;
+  lastViewedAt: string | null;
+}
+
 export interface DynamicQrLink {
   id: string;
   slug: string;
   title: string;
+  contentType: DynamicQrContentType;
   targetUrl: string;
+  pdfFileId: string | null;
+  pdfFileName: string | null;
+  pdfFileSize: number | null;
   note: string;
   active: boolean;
   scanCount: number;
+  viewCount: number;
   createdAt: string;
   updatedAt: string;
   lastScannedAt: string | null;
+  lastViewedAt: string | null;
+}
+
+export interface PublicDynamicQrResolution {
+  slug: string;
+  title: string;
+  contentType: DynamicQrContentType;
+  targetUrl: string;
+  pdfFileId: string | null;
+  pdfFileName: string | null;
+  pdfFileSize: number | null;
+  note: string;
+  active: boolean;
+  isOwner: boolean;
+  stats?: DynamicQrCreatorStats;
 }
 
 export interface SavedBarcodeItem {

@@ -1,14 +1,23 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { ExternalLink, FileText, Loader2, Trash2, UploadCloud } from 'lucide-react';
+import type { UploadedPdfFile } from '../types/barcode';
+import {
+  formatPdfFileSize,
+  isSafeHttpOrPdfUrl,
+  toAbsolutePdfUrl,
+  uploadPdfFile,
+} from '../utils/pdfUploadClient';
 import { buildVCardPayload } from '../utils/vcardBatchPresets';
 import { ThemedSelect } from './ThemedSelect';
 
-type QrPresetType = 'text' | 'vcard' | 'wifi' | 'whatsapp' | 'email';
+type QrPresetType = 'text' | 'pdf' | 'vcard' | 'wifi' | 'whatsapp' | 'email';
 
 interface QrTemplateBuilderProps {
   value: string;
   onChangeValue: (val: string) => void;
   valid: boolean;
   onRandomSample: () => void;
+  onNotify?: (message: string, tone?: 'success' | 'error') => void;
 }
 
 function escapeWifiField(str: string): string {
@@ -20,8 +29,17 @@ export function QrTemplateBuilder({
   onChangeValue,
   valid,
   onRandomSample,
+  onNotify,
 }: QrTemplateBuilderProps) {
   const [presetType, setPresetType] = useState<QrPresetType>('text');
+
+  // PDF helper state (Static QR)
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadedPdf, setUploadedPdf] = useState<UploadedPdfFile | null>(null);
+  const [pdfUrlDraft, setPdfUrlDraft] = useState('');
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [isPdfDragOver, setIsPdfDragOver] = useState(false);
 
   // vCard helper state
   const [vcName, setVcName] = useState('Raka Pratama');
@@ -43,6 +61,29 @@ export function QrTemplateBuilder({
   // Email helper state
   const [mailTo, setMailTo] = useState('halo@gariskode.my.id');
   const [mailSubject, setMailSubject] = useState('Permintaan Informasi Produk');
+
+  const handleStaticPdfSelected = async (file: File | null | undefined) => {
+    if (!file) return;
+    setPdfError(null);
+    setIsUploadingPdf(true);
+    try {
+      const uploaded = await uploadPdfFile(file);
+      const absoluteUrl = toAbsolutePdfUrl(uploaded.url);
+      setUploadedPdf(uploaded);
+      setPdfUrlDraft(absoluteUrl);
+      onChangeValue(absoluteUrl);
+      onNotify?.(`PDF "${uploaded.filename}" berhasil ditambahkan ke QR Statis.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mengunggah berkas PDF.';
+      setPdfError(msg);
+      onNotify?.(msg, 'error');
+    } finally {
+      setIsUploadingPdf(false);
+      if (pdfInputRef.current) {
+        pdfInputRef.current.value = '';
+      }
+    }
+  };
 
   const applyVCard = (next: {
     fullName: string;
@@ -83,7 +124,13 @@ export function QrTemplateBuilder({
 
   const handleSwitchType = (next: QrPresetType) => {
     setPresetType(next);
-    if (next === 'vcard') {
+    if (next === 'pdf') {
+      if (uploadedPdf) {
+        onChangeValue(toAbsolutePdfUrl(uploadedPdf.url));
+      } else if (pdfUrlDraft.trim()) {
+        onChangeValue(pdfUrlDraft.trim());
+      }
+    } else if (next === 'vcard') {
       applyVCard({
         fullName: vcName,
         title: vcTitle,
@@ -101,16 +148,24 @@ export function QrTemplateBuilder({
     }
   };
 
+  const activePdfPreviewHref =
+    uploadedPdf?.url
+      ? uploadedPdf.url
+      : isSafeHttpOrPdfUrl(pdfUrlDraft)
+        ? pdfUrlDraft.trim()
+        : null;
+
   return (
     <div className="space-y-3.5 animate-fade-in">
       <div
         role="group"
         aria-label="Template konten QR Code"
-        className="ui-well grid grid-cols-5 gap-1 p-1 rounded-xl"
+        className="ui-well grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 rounded-xl"
       >
         {(
           [
             { id: 'text', label: 'URL/Teks' },
+            { id: 'pdf', label: 'PDF' },
             { id: 'vcard', label: 'vCard' },
             { id: 'wifi', label: 'Wi-Fi' },
             { id: 'whatsapp', label: 'WA' },
@@ -164,6 +219,144 @@ export function QrTemplateBuilder({
             <span>URL, teks bebas, UTF-8</span>
             <span className="font-mono tabular-nums">{value.length} kar</span>
           </div>
+        </div>
+      )}
+
+      {presetType === 'pdf' && (
+        <div className="space-y-3 animate-fade-in">
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept="application/pdf,.pdf"
+            className="hidden"
+            onChange={(e) => void handleStaticPdfSelected(e.target.files?.[0])}
+          />
+
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => !isUploadingPdf && pdfInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if ((e.key === 'Enter' || e.key === ' ') && !isUploadingPdf) {
+                e.preventDefault();
+                pdfInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsPdfDragOver(true);
+            }}
+            onDragLeave={() => setIsPdfDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsPdfDragOver(false);
+              const dropped = e.dataTransfer.files?.[0];
+              if (dropped) void handleStaticPdfSelected(dropped);
+            }}
+            className={`rounded-xl border-2 border-dashed px-4 py-4 text-center transition-all cursor-pointer ${
+              isPdfDragOver
+                ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                : 'border-[var(--divider)] bg-[var(--input-bg)] hover:border-[var(--accent)]'
+            }`}
+          >
+            {isUploadingPdf ? (
+              <div className="flex flex-col items-center gap-2 py-1">
+                <Loader2 className="w-6 h-6 text-[var(--accent)] animate-spin" aria-hidden="true" />
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  Mengunggah berkas PDF...
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-1.5">
+                <span className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center">
+                  <UploadCloud className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <p className="text-xs font-semibold text-[var(--text-primary)]">
+                  {uploadedPdf ? 'Ganti File PDF' : 'Tambah / Unggah File PDF'}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Seret berkas .pdf ke sini atau klik untuk memilih (maks. 5 MB)
+                </p>
+              </div>
+            )}
+          </div>
+
+          {uploadedPdf && (
+            <div className="ui-well rounded-xl p-3 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-red-500/12 text-red-500 inline-flex items-center justify-center shrink-0">
+                  <FileText className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {uploadedPdf.filename}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] font-mono">
+                    PDF · {formatPdfFileSize(uploadedPdf.sizeBytes)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {activePdfPreviewHref && (
+                  <a
+                    href={activePdfPreviewHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Lihat berkas PDF"
+                    className="min-w-[32px] min-h-[32px] rounded-lg inline-flex items-center justify-center text-[var(--accent-readable)] hover:bg-[var(--accent-soft)] transition-colors"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadedPdf(null);
+                    setPdfUrlDraft('');
+                  }}
+                  title="Lepas PDF"
+                  className="min-w-[32px] min-h-[32px] rounded-lg inline-flex items-center justify-center text-[var(--text-muted)] hover:text-red-500 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {pdfError && (
+            <p className="text-xs text-red-500 font-medium px-0.5">{pdfError}</p>
+          )}
+
+          <div>
+            <label
+              htmlFor="qr-static-pdf-url"
+              className="block text-xs font-medium text-[var(--text-secondary)] mb-1"
+            >
+              URL Berkas PDF (Otomatis dari Unggahan atau Tempel Tautan)
+            </label>
+            <input
+              id="qr-static-pdf-url"
+              type="url"
+              value={pdfUrlDraft}
+              onChange={(e) => {
+                const nextUrl = e.target.value;
+                setPdfUrlDraft(nextUrl);
+                if (uploadedPdf && nextUrl !== toAbsolutePdfUrl(uploadedPdf.url)) {
+                  setUploadedPdf(null);
+                }
+                if (nextUrl.trim()) {
+                  onChangeValue(nextUrl.trim());
+                }
+              }}
+              placeholder="https://domain-anda.id/katalog.pdf"
+              spellCheck={false}
+              className="w-full min-h-[42px] px-3 py-2 font-mono text-base sm:text-xs rounded-xl ui-input"
+            />
+          </div>
+
+          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed px-0.5">
+            QR Statis mengarah langsung ke dokumen PDF ini. Ingin mengganti PDF tanpa cetak ulang QR dan melacak jumlah Scan &amp; View privat? Gunakan mode <strong className="text-[var(--text-secondary)]">QR Dinamis</strong>.
+          </p>
         </div>
       )}
 

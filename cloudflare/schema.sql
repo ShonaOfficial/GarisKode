@@ -67,15 +67,42 @@ CREATE TABLE IF NOT EXISTS dynamic_links (
   user_id TEXT NOT NULL,
   slug TEXT NOT NULL,
   title TEXT NOT NULL,
+  content_type TEXT NOT NULL DEFAULT 'url',
   target_url TEXT NOT NULL,
+  pdf_file_id TEXT,
+  pdf_file_name TEXT,
+  pdf_file_size INTEGER,
   note TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
   scan_count INTEGER NOT NULL DEFAULT 0,
+  view_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   last_scanned_at TEXT,
+  last_viewed_at TEXT,
   UNIQUE(user_id, slug)
 );
 
 CREATE INDEX IF NOT EXISTS idx_dynamic_links_user_updated
   ON dynamic_links(user_id, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_dynamic_links_slug
+  ON dynamic_links(slug);
+
+CREATE TABLE IF NOT EXISTS pdf_files (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+  size_bytes INTEGER NOT NULL,
+  chunk_count INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pdf_file_chunks (
+  file_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  data_base64 TEXT NOT NULL,
+  PRIMARY KEY (file_id, chunk_index)
+);
+

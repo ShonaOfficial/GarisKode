@@ -31,9 +31,9 @@ import type {
   AppView,
   BarcodeConfig,
   BarcodeFormat,
-  DynamicQrLink,
   FeatureKey,
   PngScale,
+  PublicDynamicQrResolution,
   UiTheme,
 } from './types/barcode';
 import type { RenderResult } from './utils/barcodeEngine';
@@ -109,6 +109,9 @@ export default function App() {
   const [pngScale, setPngScale] = useState<PngScale>(2);
   const [autoTestScanner, setAutoTestScanner] = useState(false);
   const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
+  const [resolvedDynamicLink, setResolvedDynamicLink] =
+    useState<PublicDynamicQrResolution | null>(null);
+  const [resolvedDynamicLoading, setResolvedDynamicLoading] = useState(false);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [pricingModalOpen, setPricingModalOpen] = useState(false);
   const [lockedFeatureKey, setLockedFeatureKey] = useState<FeatureKey | null>(null);
@@ -188,12 +191,45 @@ export default function App() {
 
   const {
     links: dynamicLinks,
-    getBySlug: getDynamicLinkBySlug,
+    loading: loadingDynamicLinks,
+    refreshLinks: refreshDynamicLinks,
     upsertLink: saveDynamicLink,
     toggleActive: toggleDynamicActive,
-    recordScanBySlug: recordDynamicScan,
     removeLink: removeDynamicLink,
-  } = useDynamicLinks();
+    resolvePublicLink,
+    trackPublicEvent,
+  } = useDynamicLinks(auth.user, handleRequirePremium);
+
+  const openDynamicResolution = useCallback(
+    async (rawSlug: string) => {
+      const clean = rawSlug.trim();
+      if (!clean) return;
+      setResolvedDynamicSlug(clean);
+      setResolvedDynamicLink(null);
+      setResolvedDynamicLoading(true);
+      try {
+        // Track scan first so creator sees the updated count immediately on resolution
+        await trackPublicEvent(clean, 'scan');
+        const resolved = await resolvePublicLink(clean);
+        setResolvedDynamicLink(resolved);
+      } finally {
+        setResolvedDynamicLoading(false);
+      }
+    },
+    [resolvePublicLink, trackPublicEvent]
+  );
+
+  const handleRecordDynamicView = useCallback(
+    async (slug: string) => {
+      const updatedStats = await trackPublicEvent(slug, 'view');
+      if (updatedStats) {
+        setResolvedDynamicLink((prev) =>
+          prev && prev.isOwner ? { ...prev, stats: updatedStats } : prev
+        );
+      }
+    },
+    [trackPublicEvent]
+  );
 
   // Detect live ?d=<slug> Dynamic QR redirect visits and ?resetCode=... password reset links on load
   useEffect(() => {
@@ -201,8 +237,7 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const slug = params.get('d');
       if (slug && slug.trim()) {
-        recordDynamicScan(slug.trim());
-        setResolvedDynamicSlug(slug.trim());
+        void openDynamicResolution(slug.trim());
       }
       const resetCode = params.get('resetCode');
       const resetEmail = params.get('resetEmail');
@@ -215,7 +250,7 @@ export default function App() {
     } catch {
       // Ignore invalid URL search
     }
-  }, [recordDynamicScan]);
+  }, [openDynamicResolution]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -278,23 +313,23 @@ export default function App() {
 
   const handleTestDynamicScan = useCallback(
     (slug: string) => {
-      recordDynamicScan(slug);
-      setResolvedDynamicSlug(slug);
+      void openDynamicResolution(slug);
     },
-    [recordDynamicScan]
+    [openDynamicResolution]
   );
 
   const handleEditDynamicInStudio = useCallback(
-    (link: DynamicQrLink) => {
+    (slug: string) => {
       setConfig((prev) => ({
         ...prev,
         format: 'QRCODE',
         qrMode: 'dynamic',
-        dynamicSlug: link.slug,
+        dynamicSlug: slug,
       }));
       setResolvedDynamicSlug(null);
+      setResolvedDynamicLink(null);
       setActiveView('studio');
-      notify(`Mengelola QR Dinamis /${link.slug} di Studio.`, 'success');
+      notify(`Mengelola QR Dinamis /${slug} di Studio.`, 'success');
     },
     [notify]
   );
@@ -366,10 +401,6 @@ export default function App() {
     });
   }, [auth, notify, refreshNotifications]);
 
-  const activeResolvedLink = resolvedDynamicSlug
-    ? getDynamicLinkBySlug(resolvedDynamicSlug) ?? null
-    : null;
-
   return (
     <div className="min-h-screen flex flex-col text-[var(--text-primary)]">
       <TopBar
@@ -413,11 +444,14 @@ export default function App() {
             onRenderStateChange={setRenderState}
             onSaveToHistory={saveItem}
             dynamicLinks={dynamicLinks}
+            loadingDynamicLinks={loadingDynamicLinks}
+            onRefreshDynamicLinks={refreshDynamicLinks}
             onSaveDynamicLink={saveDynamicLink}
             onToggleDynamicActive={toggleDynamicActive}
             onRemoveDynamicLink={removeDynamicLink}
             onTestDynamicScan={handleTestDynamicScan}
             onOpenScannerTest={handleOpenScannerTest}
+            onOpenAccountModal={() => setAccountModalOpen(true)}
             isSignedIn={Boolean(auth.user)}
             hasFeature={hasFeature}
             onRequirePremium={handleRequirePremium}
@@ -606,14 +640,17 @@ export default function App() {
       {resolvedDynamicSlug && (
         <DynamicRedirectModal
           slug={resolvedDynamicSlug}
-          link={activeResolvedLink}
+          link={resolvedDynamicLink}
+          loading={resolvedDynamicLoading}
           onClose={() => {
             setResolvedDynamicSlug(null);
+            setResolvedDynamicLink(null);
             if (window.location.search.includes('d=')) {
               window.history.replaceState({}, '', window.location.pathname);
             }
           }}
           onEditInStudio={handleEditDynamicInStudio}
+          onRecordView={handleRecordDynamicView}
         />
       )}
 
