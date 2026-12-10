@@ -70,8 +70,10 @@ interface PublicUser {
 
 const SESSION_COOKIE_NAME = 'oauth_session';
 const TX_COOKIE_NAME = 'oauth_tx';
+const GOOGLE_RESET_COOKIE_NAME = 'oauth_greset';
 const SESSION_TTL_SEC = 7 * 24 * 60 * 60;
 const TX_TTL_SEC = 10 * 60;
+const GOOGLE_RESET_TTL_SEC = 15 * 60;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const UUID_REGEX = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -1176,17 +1178,34 @@ export default {
         if (method === 'GET' && pathname === '/api/auth/me') {
           const user = await resolveSessionUser(request, env);
           let claimable = false;
+          let canResetViaGoogle = false;
           if (isD1Ready(env)) {
             try {
               claimable = await canClaimFirstAdmin(env);
             } catch {
               claimable = false;
             }
+            if (user) {
+              const cookies = parseCookies(request);
+              const gToken = cookies[GOOGLE_RESET_COOKIE_NAME];
+              if (gToken) {
+                const secret = await getSigningSecret(env);
+                const gPayload = await verifySignedPayload<{
+                  uid?: string;
+                  purpose?: string;
+                  exp?: number;
+                }>(secret, gToken);
+                canResetViaGoogle = Boolean(
+                  gPayload && gPayload.uid === user.id && gPayload.purpose === 'google-pw-reset'
+                );
+              }
+            }
           }
           return jsonResponse({
             authenticated: Boolean(user),
             user: user ? toPublicUser(env, user) : null,
             canClaimAdmin: claimable,
+            canResetViaGoogle,
             storageMode: isD1Ready(env) ? 'cloudflare-d1' : 'local-server',
             googleOAuthConfigured: googleConfigured,
             emailResetConfigured,
@@ -1359,6 +1378,10 @@ export default {
         if (method === 'POST' && pathname === '/api/auth/logout') {
           const headers = new Headers();
           headers.append('Set-Cookie', buildCookieHeader(SESSION_COOKIE_NAME, '', { maxAge: 0 }));
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(GOOGLE_RESET_COOKIE_NAME, '', { maxAge: 0 })
+          );
           return jsonResponse({ ok: true }, 200, headers);
         }
 
@@ -1499,6 +1522,68 @@ export default {
           return jsonResponse({ ok: true, user: toPublicUser(env, updated) });
         }
 
+        if (method === 'POST' && pathname === '/api/auth/reset-via-google') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk dengan akun Google Anda terlebih dahulu.' },
+              401
+            );
+          }
+
+          const cookies = parseCookies(request);
+          const gToken = cookies[GOOGLE_RESET_COOKIE_NAME];
+          const secret = await getSigningSecret(env);
+          const gPayload = await verifySignedPayload<{
+            uid?: string;
+            purpose?: string;
+            exp?: number;
+          }>(secret, gToken);
+
+          if (
+            !gPayload ||
+            gPayload.uid !== user.id ||
+            gPayload.purpose !== 'google-pw-reset'
+          ) {
+            return jsonResponse(
+              {
+                error:
+                  'Sesi verifikasi Gmail kedaluwarsa atau tidak valid. Silakan klik Masuk dengan Google lagi untuk mengatur ulang kata sandi.',
+              },
+              403
+            );
+          }
+
+          const body = await readJsonBody(request);
+          const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+          if (newPassword.length < 8 || newPassword.length > 128) {
+            return jsonResponse({ error: 'Kata sandi baru minimal 8 karakter.' }, 400);
+          }
+
+          const now = new Date().toISOString();
+          await runD1(env, 'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [
+            await hashPassword(newPassword),
+            now,
+            user.id,
+          ]);
+          const updated = await findUserById(env, user.id);
+          if (!updated) return jsonResponse({ error: 'Akun tidak ditemukan.' }, 404);
+
+          await createNotification(env, updated.id, {
+            title: 'Kata Sandi Direset via Gmail',
+            message: 'Kata sandi baru berhasil disimpan setelah verifikasi login Google.',
+            tone: 'success',
+            category: 'account',
+          });
+
+          const headers = new Headers();
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(GOOGLE_RESET_COOKIE_NAME, '', { maxAge: 0 })
+          );
+          return jsonResponse({ ok: true, user: toPublicUser(env, updated) }, 200, headers);
+        }
+
         if (method === 'GET' && pathname === '/api/auth/google/url') {
           const clientId = cleanSecret(env.GOOGLE_CLIENT_ID);
           const clientSecret = cleanSecret(env.GOOGLE_CLIENT_SECRET);
@@ -1612,11 +1697,15 @@ export default {
           const profile = (await userInfoResp.json()) as {
             sub?: string;
             email?: string;
+            email_verified?: boolean;
             name?: string;
             picture?: string;
           };
           if (!userInfoResp.ok || !profile.sub || !profile.email) {
             throw new Error('Gagal membaca profil akun Google.');
+          }
+          if (profile.email_verified === false) {
+            throw new Error('Alamat email akun Google Anda belum terverifikasi.');
           }
 
           const cleanEmail = profile.email.trim().toLowerCase();
@@ -1689,11 +1778,22 @@ export default {
             uid: user.id,
             exp: Date.now() + SESSION_TTL_SEC * 1000,
           });
+          const googleResetToken = await signPayload(secret, {
+            uid: user.id,
+            purpose: 'google-pw-reset',
+            exp: Date.now() + GOOGLE_RESET_TTL_SEC * 1000,
+          });
           const headers = new Headers({ 'Content-Type': 'text/html; charset=utf-8' });
           headers.append('Set-Cookie', clearTxHeader);
           headers.append(
             'Set-Cookie',
             buildCookieHeader(SESSION_COOKIE_NAME, sessionToken, { maxAge: SESSION_TTL_SEC })
+          );
+          headers.append(
+            'Set-Cookie',
+            buildCookieHeader(GOOGLE_RESET_COOKIE_NAME, googleResetToken, {
+              maxAge: GOOGLE_RESET_TTL_SEC,
+            })
           );
           return new Response(renderOAuthPopupHtml(true), { status: 200, headers });
         }

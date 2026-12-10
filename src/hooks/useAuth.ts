@@ -6,6 +6,7 @@ interface AuthState {
   user: AuthUser | null;
   loading: boolean;
   canClaimAdmin: boolean;
+  canResetViaGoogle: boolean;
   storageMode: StorageMode;
   googleOAuthConfigured: boolean;
   emailResetConfigured: boolean;
@@ -16,6 +17,7 @@ export function useAuth() {
     user: null,
     loading: true,
     canClaimAdmin: false,
+    canResetViaGoogle: false,
     storageMode: 'local-server',
     googleOAuthConfigured: false,
     emailResetConfigured: false,
@@ -43,6 +45,7 @@ export function useAuth() {
         authenticated: boolean;
         user: AuthUser | null;
         canClaimAdmin?: boolean;
+        canResetViaGoogle?: boolean;
         storageMode?: StorageMode;
         googleOAuthConfigured?: boolean;
         emailResetConfigured?: boolean;
@@ -51,6 +54,7 @@ export function useAuth() {
         user: data.authenticated ? data.user : null,
         loading: false,
         canClaimAdmin: Boolean(data.canClaimAdmin),
+        canResetViaGoogle: Boolean(data.authenticated && data.canResetViaGoogle),
         storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : 'local-server',
         googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
         emailResetConfigured: Boolean(data.emailResetConfigured),
@@ -169,7 +173,7 @@ export function useAuth() {
         credentials: 'include',
       });
     } finally {
-      setState((prev) => ({ ...prev, user: null }));
+      setState((prev) => ({ ...prev, user: null, canResetViaGoogle: false }));
     }
   }, []);
 
@@ -229,6 +233,25 @@ export function useAuth() {
     },
     []
   );
+
+  const resetPasswordViaGoogle = useCallback(async (newPassword: string) => {
+    const res = await fetch('/api/auth/reset-via-google', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ newPassword }),
+    });
+    const data = await parseApiJson<{ ok?: boolean; user?: AuthUser; error?: string }>(res);
+    if (!res.ok || !data.user) {
+      throw new Error(data.error || 'Gagal menyimpan kata sandi baru.');
+    }
+    setState((prev) => ({
+      ...prev,
+      user: data.user ?? prev.user,
+      canResetViaGoogle: false,
+    }));
+    return data.user;
+  }, []);
 
   const startGoogleLogin = useCallback(
     async (callbacks?: {
@@ -325,6 +348,7 @@ export function useAuth() {
     user: state.user,
     loading: state.loading,
     canClaimAdmin: state.canClaimAdmin,
+    canResetViaGoogle: state.canResetViaGoogle,
     storageMode: state.storageMode,
     googleOAuthConfigured: state.googleOAuthConfigured,
     emailResetConfigured: state.emailResetConfigured,
@@ -338,6 +362,7 @@ export function useAuth() {
     requestPasswordReset,
     confirmPasswordReset,
     changePassword,
+    resetPasswordViaGoogle,
     logout,
   };
 }

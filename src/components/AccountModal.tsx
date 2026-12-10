@@ -19,6 +19,9 @@ interface AccountModalProps {
   onClose: () => void;
   user: AuthUser | null;
   canClaimAdmin: boolean;
+  canResetViaGoogle: boolean;
+  googleResetFlowActive: boolean;
+  onDismissGoogleReset: () => void;
   storageMode: StorageMode;
   googleOAuthConfigured: boolean;
   emailResetConfigured: boolean;
@@ -33,6 +36,7 @@ interface AccountModalProps {
     password: string;
   }) => Promise<AuthUser>;
   onStartGoogleLogin: () => void;
+  onStartGoogleReset: () => void;
   onClaimAdmin: () => Promise<AuthUser>;
   onOpenAdminPanel: () => void;
   onUpdateProfileName: (name: string) => Promise<AuthUser>;
@@ -48,6 +52,7 @@ interface AccountModalProps {
     currentPassword?: string;
     newPassword: string;
   }) => Promise<AuthUser>;
+  onResetPasswordViaGoogle: (newPassword: string) => Promise<AuthUser>;
   onLogout: () => Promise<void>;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -59,6 +64,9 @@ export function AccountModal({
   onClose,
   user,
   canClaimAdmin,
+  canResetViaGoogle,
+  googleResetFlowActive,
+  onDismissGoogleReset,
   storageMode,
   googleOAuthConfigured,
   emailResetConfigured,
@@ -69,12 +77,14 @@ export function AccountModal({
   onLoginEmail,
   onRegisterEmail,
   onStartGoogleLogin,
+  onStartGoogleReset,
   onClaimAdmin,
   onOpenAdminPanel,
   onUpdateProfileName,
   onRequestPasswordReset,
   onConfirmPasswordReset,
   onChangePassword,
+  onResetPasswordViaGoogle,
   onLogout,
   onNotify,
 }: AccountModalProps) {
@@ -290,7 +300,8 @@ export function AccountModal({
   const handleChangePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (user?.hasPassword && !currentPwDraft) {
+    const bypassCurrentPw = canResetViaGoogle || user?.hasPassword === false;
+    if (!bypassCurrentPw && !currentPwDraft) {
       setErrorMsg('Masukkan kata sandi saat ini.');
       return;
     }
@@ -304,15 +315,23 @@ export function AccountModal({
     }
     setSavingPassword(true);
     try {
-      await onChangePassword({
-        currentPassword: user?.hasPassword ? currentPwDraft : undefined,
-        newPassword: newPwDraft,
-      });
+      if (canResetViaGoogle) {
+        await onResetPasswordViaGoogle(newPwDraft);
+      } else {
+        await onChangePassword({
+          currentPassword: user?.hasPassword !== false ? currentPwDraft : undefined,
+          newPassword: newPwDraft,
+        });
+      }
       setCurrentPwDraft('');
       setNewPwDraft('');
       setConfirmNewPwDraft('');
       setShowChangePassword(false);
+      onDismissGoogleReset();
       onNotify('Kata sandi akun berhasil diperbarui.', 'success');
+      if (googleResetFlowActive) {
+        onClose();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
     } finally {
@@ -320,8 +339,19 @@ export function AccountModal({
     }
   };
 
+  const handleGoogleResetClick = () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    if (!googleOAuthConfigured) {
+      setShowGoogleSetupHint(true);
+    }
+    onStartGoogleReset();
+  };
+
   const headerTitle = user
-    ? 'Akun Pengguna'
+    ? googleResetFlowActive && canResetViaGoogle
+      ? 'Buat Kata Sandi Baru'
+      : 'Akun Pengguna'
     : authTab === 'login'
       ? 'Masuk ke GarisKode'
       : authTab === 'register'
@@ -371,7 +401,122 @@ export function AccountModal({
           </button>
         </div>
 
-        {user ? (
+        {user && googleResetFlowActive && canResetViaGoogle ? (
+          <div className="p-5 space-y-4">
+            <div className="ui-well rounded-2xl p-4 flex items-center gap-3.5 border border-emerald-500/30">
+              {user.avatarUrl ? (
+                <img
+                  src={user.avatarUrl}
+                  alt={user.name}
+                  referrerPolicy="no-referrer"
+                  className="w-11 h-11 rounded-2xl object-cover border border-white/15 shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-2xl ui-btn-primary flex items-center justify-center text-sm font-bold text-white shrink-0">
+                  {user.name
+                    .split(' ')
+                    .slice(0, 2)
+                    .map((p) => p[0]?.toUpperCase() || '')
+                    .join('')}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold text-emerald-400">
+                  Gmail Terverifikasi
+                </div>
+                <div className="text-sm font-bold text-[var(--text-primary)] truncate">
+                  {user.email}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Silakan langsung masukkan kata sandi baru untuk akun ini.
+                </p>
+              </div>
+            </div>
+
+            {errorMsg && (
+              <div
+                role="alert"
+                className="px-3.5 py-2.5 rounded-xl bg-red-500/12 border border-red-500/30 text-xs text-red-400"
+              >
+                {errorMsg}
+              </div>
+            )}
+
+            <form onSubmit={handleChangePasswordSubmit} className="space-y-3">
+              <div>
+                <label
+                  htmlFor="google-reset-new-pw"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <KeyRound
+                    className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="google-reset-new-pw"
+                    type="password"
+                    required
+                    minLength={8}
+                    autoFocus
+                    value={newPwDraft}
+                    onChange={(e) => setNewPwDraft(e.target.value)}
+                    placeholder="Minimal 8 karakter"
+                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl ui-input"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="google-reset-confirm-pw"
+                  className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                >
+                  Konfirmasi Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <KeyRound
+                    className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="google-reset-confirm-pw"
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmNewPwDraft}
+                    onChange={(e) => setConfirmNewPwDraft(e.target.value)}
+                    placeholder="Ulangi kata sandi baru"
+                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl ui-input"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="w-full btn h-11 min-h-0 px-4 text-sm rounded-xl ui-btn ui-btn-primary mt-1"
+              >
+                {savingPassword ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
+              </button>
+            </form>
+
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  onDismissGoogleReset();
+                  onClose();
+                }}
+                className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                Lewati, langsung masuk ke Studio
+              </button>
+            </div>
+          </div>
+        ) : user ? (
           <div className="p-5 space-y-5">
             {/* Signed-in Profile Card */}
             <div className="ui-well rounded-2xl p-4 flex items-center gap-3.5">
@@ -539,7 +684,7 @@ export function AccountModal({
                   onSubmit={handleChangePasswordSubmit}
                   className="ui-well rounded-2xl p-3.5 space-y-2.5"
                 >
-                  {user.hasPassword !== false && (
+                  {user.hasPassword !== false && !canResetViaGoogle && (
                     <div>
                       <label
                         htmlFor="profile-current-pw"
@@ -557,6 +702,11 @@ export function AccountModal({
                         className="w-full px-3 py-2 text-xs rounded-xl ui-input"
                       />
                     </div>
+                  )}
+                  {canResetViaGoogle && (
+                    <p className="text-[11px] text-emerald-400">
+                      Verifikasi login Google aktif — langsung masukkan kata sandi baru.
+                    </p>
                   )}
                   <div>
                     <label
@@ -653,86 +803,113 @@ export function AccountModal({
             )}
 
             {authTab === 'forgot' ? (
-              <form onSubmit={handleSubmit} className="space-y-3.5">
-                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  {emailResetConfigured
-                    ? 'Masukkan alamat email akun Anda. Kami akan mengirimkan kode reset 15 menit ke kotak masuk email Anda.'
-                    : 'Masukkan email akun Anda untuk memeriksa opsi pemulihan. Anda juga dapat langsung masuk memakai Google (jika email sama) atau meminta Kode Reset 15 menit dari Admin.'}
-                </p>
-
-                {!emailResetConfigured && (
-                  <div className="p-3 rounded-xl ui-well text-[11px] text-[var(--text-secondary)] space-y-1.5">
-                    <p className="font-semibold text-[var(--text-primary)]">
-                      Mode Pemulihan Tanpa Server Email:
-                    </p>
-                    <p className="leading-relaxed">
-                      • Untuk kirim kode reset otomatis lewat email hosting (misal IDwebhost / cPanel), tambahkan{' '}
-                      <code className="font-mono text-[var(--accent-readable)]">SMTP_HOST</code>,{' '}
-                      <code className="font-mono text-[var(--accent-readable)]">SMTP_PORT</code>,{' '}
-                      <code className="font-mono text-[var(--accent-readable)]">SMTP_USER</code>, dan{' '}
-                      <code className="font-mono text-[var(--accent-readable)]">SMTP_PASS</code>{' '}
-                      di Settings → Secrets (atau Cloudflare Worker Variables).
-                    </p>
-                    <p className="leading-relaxed">
-                      • Atau Admin website dapat membuat <strong>Kode Reset 15 menit</strong> di menu{' '}
-                      <strong>Admin → Pengguna</strong>, lalu masukkan kodenya di bawah.
+              <div className="space-y-4">
+                {/* Primary Reset Option: Login with Gmail / Google */}
+                <div className="ui-well rounded-2xl p-4 space-y-3 border border-[var(--accent-readable)]/30">
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                      Reset Cepat dengan Login Gmail
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
+                      Masuk dengan akun Gmail Anda untuk langsung verifikasi email dan membuat kata sandi baru tanpa kode manual.
                     </p>
                   </div>
-                )}
 
-                <div>
-                  <label
-                    htmlFor="forgot-email"
-                    className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                  <button
+                    type="button"
+                    onClick={handleGoogleResetClick}
+                    disabled={googlePending}
+                    className="w-full h-11 px-4 rounded-xl ui-btn ui-btn-primary text-sm font-semibold justify-center"
                   >
-                    Alamat Email Akun
-                  </label>
-                  <div className="relative">
-                    <Mail
-                      className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                      aria-hidden="true"
-                    />
-                    <input
-                      id="forgot-email"
-                      type="email"
-                      required
-                      value={emailDraft}
-                      onChange={(e) => setEmailDraft(e.target.value)}
-                      placeholder="nama@gariskode.my.id"
-                      className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl ui-input"
-                    />
+                    <svg className="w-4 h-4 shrink-0 bg-white rounded-full p-0.5" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3.01h3.89c2.28-2.1 3.53-5.19 3.53-8.88z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.89-3.01c-1.07.72-2.45 1.15-4.05 1.15-3.12 0-5.77-2.11-6.72-4.96H1.27v3.11A12 12 0 0 0 12 24z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.27A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.27V6.62H1.27A12 12 0 0 0 0 12c0 1.94.46 3.77 1.27 5.38l4.01-3.11z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.77c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.62l4.01 3.11c.95-2.85 3.6-4.96 6.72-4.96z"
+                      />
+                    </svg>
+                    <span>
+                      {googlePending
+                        ? 'Menghubungkan ke Gmail...'
+                        : 'Masuk Gmail & Atur Sandi Baru'}
+                    </span>
+                  </button>
+
+                  {showGoogleSetupHint && !googleOAuthConfigured && (
+                    <p className="text-[11px] text-amber-300 leading-relaxed">
+                      Pastikan <code className="font-mono">GOOGLE_CLIENT_ID</code> dan{' '}
+                      <code className="font-mono">GOOGLE_CLIENT_SECRET</code> sudah diisi di Secrets / Cloudflare Worker Variables.
+                    </p>
+                  )}
+                </div>
+
+                <div className="relative flex items-center py-0.5">
+                  <div className="flex-grow border-t ui-divider" />
+                  <span className="mx-3 text-[11px] text-[var(--text-muted)]">
+                    atau pakai email / kode reset
+                  </span>
+                  <div className="flex-grow border-t ui-divider" />
+                </div>
+
+                <form onSubmit={handleSubmit} className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="forgot-email"
+                      className="block text-xs font-semibold text-[var(--text-secondary)] mb-1"
+                    >
+                      Alamat Email Akun
+                    </label>
+                    <div className="relative">
+                      <Mail
+                        className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="forgot-email"
+                        type="email"
+                        required
+                        value={emailDraft}
+                        onChange={(e) => setEmailDraft(e.target.value)}
+                        placeholder="nama@gariskode.my.id"
+                        className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-xl ui-input"
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full btn h-11 min-h-0 px-4 text-sm rounded-xl ui-btn ui-btn-primary"
-                >
-                  {submitting
-                    ? 'Memproses...'
-                    : emailResetConfigured
-                      ? 'Kirim Kode Reset ke Email'
-                      : 'Periksa Pemulihan Akun'}
-                </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full btn h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
+                  >
+                    {submitting
+                      ? 'Memproses...'
+                      : emailResetConfigured
+                        ? 'Kirim Kode Reset ke Email'
+                        : 'Periksa Pemulihan / Pakai Kode Admin'}
+                  </button>
 
-                <div className="pt-2 border-t ui-divider flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => switchAuthTab('reset')}
-                    className="text-xs font-semibold text-[var(--accent-readable)] hover:underline cursor-pointer"
-                  >
-                    Sudah punya Kode Reset? Masukkan kode →
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleGoogleClick}
-                    className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Masuk via Google
-                  </button>
-                </div>
-              </form>
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => switchAuthTab('reset')}
+                      className="text-xs font-semibold text-[var(--accent-readable)] hover:underline cursor-pointer"
+                    >
+                      Sudah punya Kode Reset 8 karakter? Masukkan kode →
+                    </button>
+                  </div>
+                </form>
+              </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-3">
                 <div>

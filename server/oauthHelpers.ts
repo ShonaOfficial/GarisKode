@@ -187,6 +187,61 @@ export function deleteUserSession(sessionCookie: string | undefined): void {
   }
 }
 
+export const GOOGLE_RESET_COOKIE_NAME = 'oauth_greset';
+const GOOGLE_RESET_TTL_MS = 15 * 60 * 1000;
+
+export function createGoogleResetToken(userId: string): string {
+  const payload = {
+    uid: userId,
+    exp: Date.now() + GOOGLE_RESET_TTL_MS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+export function verifyGoogleResetToken(
+  token: string | undefined,
+  expectedUserId: string
+): boolean {
+  if (!token || !expectedUserId) return false;
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payloadB64, sig] = parts;
+  if (!payloadB64 || !sig) return false;
+
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningSecret())
+    .update(payloadB64)
+    .digest('base64url');
+
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  const actualBuf = Buffer.from(sig, 'utf8');
+  if (
+    expectedBuf.length !== actualBuf.length ||
+    !crypto.timingSafeEqual(expectedBuf, actualBuf)
+  ) {
+    return false;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: string;
+      exp?: number;
+    };
+    return (
+      parsed.uid === expectedUserId &&
+      typeof parsed.exp === 'number' &&
+      parsed.exp > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function renderOAuthCallbackHtml(
   success: boolean,
   errorMessage?: string

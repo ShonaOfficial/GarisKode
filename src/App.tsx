@@ -107,6 +107,7 @@ export default function App() {
   const [autoTestScanner, setAutoTestScanner] = useState(false);
   const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [googleResetFlowActive, setGoogleResetFlowActive] = useState(false);
   const [initialResetEmail, setInitialResetEmail] = useState<string | null>(null);
   const [initialResetCode, setInitialResetCode] = useState<string | null>(null);
   const [, setRenderState] = useState<RenderResult>({
@@ -303,6 +304,7 @@ export default function App() {
   }, []);
 
   const handleStartGoogleLogin = useCallback(() => {
+    setGoogleResetFlowActive(false);
     void auth.startGoogleLogin({
       onSuccess: (loggedUser) => {
         setAccountModalOpen(false);
@@ -315,6 +317,26 @@ export default function App() {
         );
       },
       onError: (message) => {
+        notify(message, 'error');
+      },
+    });
+  }, [auth, notify, refreshNotifications]);
+
+  const handleStartGoogleReset = useCallback(() => {
+    setGoogleResetFlowActive(true);
+    void auth.startGoogleLogin({
+      onSuccess: (loggedUser) => {
+        setAccountModalOpen(true);
+        void refreshNotifications();
+        notify(
+          loggedUser
+            ? `Gmail (${loggedUser.email}) terverifikasi. Masukkan kata sandi baru Anda.`
+            : 'Gmail terverifikasi. Masukkan kata sandi baru Anda.',
+          'success'
+        );
+      },
+      onError: (message) => {
+        setGoogleResetFlowActive(false);
         notify(message, 'error');
       },
     });
@@ -495,9 +517,15 @@ export default function App() {
       {/* Account Auth & Profile Modal */}
       <AccountModal
         open={accountModalOpen}
-        onClose={() => setAccountModalOpen(false)}
+        onClose={() => {
+          setAccountModalOpen(false);
+          setGoogleResetFlowActive(false);
+        }}
         user={auth.user}
         canClaimAdmin={auth.canClaimAdmin}
+        canResetViaGoogle={auth.canResetViaGoogle}
+        googleResetFlowActive={googleResetFlowActive}
+        onDismissGoogleReset={() => setGoogleResetFlowActive(false)}
         storageMode={auth.storageMode}
         googleOAuthConfigured={auth.googleOAuthConfigured}
         emailResetConfigured={auth.emailResetConfigured}
@@ -511,12 +539,14 @@ export default function App() {
         onLoginEmail={auth.loginWithEmail}
         onRegisterEmail={auth.registerWithEmail}
         onStartGoogleLogin={handleStartGoogleLogin}
+        onStartGoogleReset={handleStartGoogleReset}
         onClaimAdmin={auth.claimAdminAccess}
         onOpenAdminPanel={() => setActiveView('admin')}
         onUpdateProfileName={auth.updateProfileName}
         onRequestPasswordReset={auth.requestPasswordReset}
         onConfirmPasswordReset={auth.confirmPasswordReset}
         onChangePassword={auth.changePassword}
+        onResetPasswordViaGoogle={auth.resetPasswordViaGoogle}
         onLogout={auth.logout}
         onNotify={notify}
       />

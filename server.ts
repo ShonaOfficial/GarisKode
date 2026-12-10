@@ -45,9 +45,11 @@ import {
   validateAndNormalizeSiteSettings,
 } from './server/siteSettingsHelpers.ts';
 import {
+  GOOGLE_RESET_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   consumeOAuthState,
+  createGoogleResetToken,
   createOAuthState,
   createUserSession,
   deleteUserSession,
@@ -55,6 +57,7 @@ import {
   getSessionUserId,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
+  verifyGoogleResetToken,
 } from './server/oauthHelpers.ts';
 
 const GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -327,10 +330,18 @@ app.get('/api/auth/me', async (req, res) => {
     } catch {
       canClaimAdmin = false;
     }
+    const canResetViaGoogle = Boolean(
+      user &&
+        verifyGoogleResetToken(
+          req.cookies?.[GOOGLE_RESET_COOKIE_NAME] as string | undefined,
+          user.id
+        )
+    );
     res.json({
       authenticated: Boolean(user),
       user: user ? toPublicUser(user) : null,
       canClaimAdmin,
+      canResetViaGoogle,
       storageMode: isCloudflareD1Configured() ? 'cloudflare-d1' : 'local-server',
       googleOAuthConfigured: isGoogleOAuthConfigured(),
       emailResetConfigured: isEmailResetConfigured(),
@@ -502,6 +513,7 @@ app.post('/api/auth/logout', requireAllowedOrigin, (req, res) => {
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
   deleteUserSession(sid);
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+  res.clearCookie(GOOGLE_RESET_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
 });
 
@@ -672,6 +684,60 @@ app.post('/api/auth/change-password', requireAllowedOrigin, async (req, res) => 
   }
 });
 
+app.post('/api/auth/reset-via-google', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Silakan masuk dengan akun Google Anda terlebih dahulu.' });
+      return;
+    }
+
+    const googleResetCookie = req.cookies?.[GOOGLE_RESET_COOKIE_NAME] as string | undefined;
+    if (!verifyGoogleResetToken(googleResetCookie, user.id)) {
+      res.status(403).json({
+        error:
+          'Sesi verifikasi Gmail kedaluwarsa atau tidak valid. Silakan klik Masuk dengan Google lagi untuk mengatur ulang kata sandi.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { newPassword?: unknown };
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
+      return;
+    }
+
+    const updated = await updateUserPasswordHash(user.id, hashPassword(newPassword));
+    if (!updated) {
+      res.status(404).json({ error: 'Akun tidak ditemukan.' });
+      return;
+    }
+
+    res.clearCookie(GOOGLE_RESET_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+
+    await createUserNotification(updated.id, {
+      title: 'Kata Sandi Direset via Gmail',
+      message: 'Kata sandi baru berhasil disimpan setelah verifikasi login Google.',
+      tone: 'success',
+      category: 'account',
+    });
+
+    res.json({
+      ok: true,
+      user: toPublicUser(updated),
+    });
+  } catch (err) {
+    console.error('Google password reset error:', err);
+    res.status(500).json({
+      error:
+        err instanceof D1ConfigError
+          ? err.message
+          : 'Gagal menyimpan kata sandi baru.',
+    });
+  }
+});
+
 // Google OAuth 2.0 Popup Flow
 app.get('/api/auth/google/url', (_req, res) => {
   const clientId = cleanSecret(process.env['GOOGLE_CLIENT_ID']);
@@ -761,12 +827,16 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     const googleProfile = (await userInfoResp.json()) as {
       sub?: string;
       email?: string;
+      email_verified?: boolean;
       name?: string;
       picture?: string;
     };
 
     if (!userInfoResp.ok || !googleProfile.sub || !googleProfile.email) {
       throw new Error('Gagal membaca profil akun Google');
+    }
+    if (googleProfile.email_verified === false) {
+      throw new Error('Alamat email akun Google Anda belum terverifikasi.');
     }
 
     const { user, isNew } = await upsertGoogleUser({
@@ -789,6 +859,10 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     res.cookie(SESSION_COOKIE_NAME, sessionToken, {
       ...BASE_COOKIE_OPTIONS,
       maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+    res.cookie(GOOGLE_RESET_COOKIE_NAME, createGoogleResetToken(user.id), {
+      ...BASE_COOKIE_OPTIONS,
+      maxAge: 15 * 60 * 1000,
     });
 
     res.type('html').send(renderOAuthCallbackHtml(true));
