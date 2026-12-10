@@ -29,6 +29,18 @@ export interface PublicUserProfile {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  hasPassword: boolean;
+  createdAt: string;
+}
+
+export interface StoredPasswordResetRecord {
+  id: string;
+  userId: string;
+  email: string;
+  tokenHash: string;
+  attempts: number;
+  expiresAt: string;
+  usedAt: string | null;
   createdAt: string;
 }
 
@@ -70,6 +82,7 @@ interface LocalStoreSchema {
   notifications: StoredNotificationRecord[];
   savedBarcodes: StoredBarcodeRecord[];
   dynamicLinks: StoredDynamicLinkRecord[];
+  passwordResets?: StoredPasswordResetRecord[];
   siteSettings?: SiteSettingsRecord | null;
 }
 
@@ -147,6 +160,7 @@ export function toPublicUser(user: StoredUserRecord): PublicUserProfile {
     avatarUrl: user.avatarUrl,
     provider: user.provider,
     role: resolveEffectiveRole(user),
+    hasPassword: Boolean(user.passwordHash),
     createdAt: user.createdAt,
   };
 }
@@ -348,6 +362,18 @@ async function ensureD1Schema(): Promise<void> {
           UNIQUE(user_id, slug)
         )
       `);
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS password_resets (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          email TEXT NOT NULL,
+          token_hash TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          expires_at TEXT NOT NULL,
+          used_at TEXT,
+          created_at TEXT NOT NULL
+        )
+      `);
     })().catch((err) => {
       d1SchemaPromise = null;
       throw err;
@@ -359,7 +385,14 @@ async function ensureD1Schema(): Promise<void> {
 function readLocalStore(): LocalStoreSchema {
   try {
     if (!fs.existsSync(LOCAL_STORE_PATH)) {
-      return { users: [], notifications: [], savedBarcodes: [], dynamicLinks: [], siteSettings: null };
+      return {
+        users: [],
+        notifications: [],
+        savedBarcodes: [],
+        dynamicLinks: [],
+        passwordResets: [],
+        siteSettings: null,
+      };
     }
     const raw = fs.readFileSync(LOCAL_STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<LocalStoreSchema>;
@@ -368,10 +401,18 @@ function readLocalStore(): LocalStoreSchema {
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       savedBarcodes: Array.isArray(parsed.savedBarcodes) ? parsed.savedBarcodes : [],
       dynamicLinks: Array.isArray(parsed.dynamicLinks) ? parsed.dynamicLinks : [],
+      passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       siteSettings: parsed.siteSettings ?? null,
     };
   } catch {
-    return { users: [], notifications: [], savedBarcodes: [], dynamicLinks: [], siteSettings: null };
+    return {
+      users: [],
+      notifications: [],
+      savedBarcodes: [],
+      dynamicLinks: [],
+      passwordResets: [],
+      siteSettings: null,
+    };
   }
 }
 
@@ -679,6 +720,187 @@ export async function listAllUsers(): Promise<
     ...toPublicUser(u),
     isEnvPinnedAdmin: isEnvPinnedAdmin(u.email),
   }));
+}
+
+export async function updateUserPasswordHash(
+  userId: string,
+  passwordHash: string
+): Promise<StoredUserRecord | null> {
+  const now = new Date().toISOString();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?',
+      [passwordHash, now, userId]
+    );
+    return findUserById(userId);
+  }
+
+  const store = readLocalStore();
+  const idx = store.users.findIndex((u) => u.id === userId);
+  if (idx < 0) return null;
+  store.users[idx] = { ...store.users[idx], passwordHash, updatedAt: now };
+  writeLocalStore(store);
+  return store.users[idx];
+}
+
+export async function createPasswordResetRecord(input: {
+  userId: string;
+  email: string;
+  tokenHash: string;
+  expiresAt: string;
+}): Promise<void> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const id = `rst_${crypto.randomUUID()}`;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    // Invalidate prior unused reset requests for this user
+    await executeD1Query(
+      'UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+      [now, input.userId]
+    );
+    await executeD1Query(
+      `INSERT INTO password_resets (id, user_id, email, token_hash, attempts, expires_at, used_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, input.userId, cleanEmail, input.tokenHash, 0, input.expiresAt, null, now]
+    );
+    return;
+  }
+
+  const store = readLocalStore();
+  const list = store.passwordResets ?? [];
+  store.passwordResets = [
+    {
+      id,
+      userId: input.userId,
+      email: cleanEmail,
+      tokenHash: input.tokenHash,
+      attempts: 0,
+      expiresAt: input.expiresAt,
+      usedAt: null,
+      createdAt: now,
+    },
+    ...list.map((r) => (r.userId === input.userId && !r.usedAt ? { ...r, usedAt: now } : r)),
+  ].slice(0, 200);
+  writeLocalStore(store);
+}
+
+export async function verifyAndConsumePasswordReset(input: {
+  email: string;
+  tokenHash: string;
+  newPasswordHash: string;
+}): Promise<{ ok: boolean; reason?: string; user?: StoredUserRecord }> {
+  const cleanEmail = input.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{
+      id: string;
+      user_id: string;
+      token_hash: string;
+      attempts: number;
+      expires_at: string;
+      used_at: string | null;
+    }>(
+      `SELECT id, user_id, token_hash, attempts, expires_at, used_at
+       FROM password_resets
+       WHERE email = ? AND used_at IS NULL
+       ORDER BY created_at DESC LIMIT 1`,
+      [cleanEmail]
+    );
+
+    const active = rows[0];
+    if (!active) {
+      return { ok: false, reason: 'Kode reset tidak ditemukan atau sudah digunakan.' };
+    }
+    if (active.expires_at <= nowIso) {
+      await executeD1Query('UPDATE password_resets SET used_at = ? WHERE id = ?', [
+        nowIso,
+        active.id,
+      ]);
+      return { ok: false, reason: 'Kode reset sudah kedaluwarsa. Minta kode baru.' };
+    }
+    if (active.attempts >= 5) {
+      await executeD1Query('UPDATE password_resets SET used_at = ? WHERE id = ?', [
+        nowIso,
+        active.id,
+      ]);
+      return { ok: false, reason: 'Terlalu banyak percobaan salah. Minta kode reset baru.' };
+    }
+
+    const expectedBuf = Buffer.from(active.token_hash, 'utf8');
+    const actualBuf = Buffer.from(input.tokenHash, 'utf8');
+    const matched =
+      expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+    if (!matched) {
+      const nextAttempts = active.attempts + 1;
+      await executeD1Query(
+        'UPDATE password_resets SET attempts = ?, used_at = CASE WHEN ? >= 5 THEN ? ELSE NULL END WHERE id = ?',
+        [nextAttempts, nextAttempts, nowIso, active.id]
+      );
+      return { ok: false, reason: 'Kode reset tidak cocok.' };
+    }
+
+    await executeD1Query('UPDATE password_resets SET used_at = ? WHERE id = ?', [
+      nowIso,
+      active.id,
+    ]);
+    const updatedUser = await updateUserPasswordHash(active.user_id, input.newPasswordHash);
+    if (!updatedUser) {
+      return { ok: false, reason: 'Akun pengguna tidak ditemukan.' };
+    }
+    return { ok: true, user: updatedUser };
+  }
+
+  const store = readLocalStore();
+  const list = store.passwordResets ?? [];
+  const idx = list.findIndex((r) => r.email.toLowerCase() === cleanEmail && !r.usedAt);
+  if (idx < 0) {
+    return { ok: false, reason: 'Kode reset tidak ditemukan atau sudah digunakan.' };
+  }
+  const active = list[idx];
+  if (active.expiresAt <= nowIso) {
+    list[idx] = { ...active, usedAt: nowIso };
+    store.passwordResets = list;
+    writeLocalStore(store);
+    return { ok: false, reason: 'Kode reset sudah kedaluwarsa. Minta kode baru.' };
+  }
+  if (active.attempts >= 5) {
+    list[idx] = { ...active, usedAt: nowIso };
+    store.passwordResets = list;
+    writeLocalStore(store);
+    return { ok: false, reason: 'Terlalu banyak percobaan salah. Minta kode reset baru.' };
+  }
+
+  const expectedBuf = Buffer.from(active.tokenHash, 'utf8');
+  const actualBuf = Buffer.from(input.tokenHash, 'utf8');
+  const matched =
+    expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+
+  if (!matched) {
+    const nextAttempts = active.attempts + 1;
+    list[idx] = {
+      ...active,
+      attempts: nextAttempts,
+      usedAt: nextAttempts >= 5 ? nowIso : null,
+    };
+    store.passwordResets = list;
+    writeLocalStore(store);
+    return { ok: false, reason: 'Kode reset tidak cocok.' };
+  }
+
+  list[idx] = { ...active, usedAt: nowIso };
+  store.passwordResets = list;
+  writeLocalStore(store);
+  const updatedUser = await updateUserPasswordHash(active.userId, input.newPasswordHash);
+  if (!updatedUser) {
+    return { ok: false, reason: 'Akun pengguna tidak ditemukan.' };
+  }
+  return { ok: true, user: updatedUser };
 }
 
 let cachedSiteSettings: SiteSettingsRecord | null = null;

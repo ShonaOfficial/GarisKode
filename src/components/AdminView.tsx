@@ -5,12 +5,14 @@ import {
   Copy,
   ExternalLink,
   Globe,
+  KeyRound,
   Megaphone,
   RefreshCw,
   Save,
   SearchCheck,
   ShieldCheck,
   Users,
+  X,
 } from 'lucide-react';
 import type {
   AdminUserSummary,
@@ -101,6 +103,14 @@ export function AdminView({
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [saving, setSaving] = useState(false);
   const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+  const [generatingResetForId, setGeneratingResetForId] = useState<string | null>(null);
+  const [generatedReset, setGeneratedReset] = useState<{
+    email: string;
+    code: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedResetCode, setCopiedResetCode] = useState(false);
+  const [copiedResetLink, setCopiedResetLink] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedHead, setCopiedHead] = useState(false);
 
@@ -197,6 +207,37 @@ export function AdminView({
       onNotify(err instanceof Error ? err.message : 'Gagal mengubah peran.', 'error');
     } finally {
       setUpdatingRoleId(null);
+    }
+  };
+
+  const handleGenerateResetCode = async (target: AdminUserSummary) => {
+    setGeneratingResetForId(target.id);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(target.id)}/reset-code`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const data = await parseApiJson<{
+        code?: string;
+        expiresAt?: string;
+        email?: string;
+        error?: string;
+      }>(res);
+      if (!res.ok || !data.code) {
+        throw new Error(data.error || 'Gagal membuat kode reset kata sandi.');
+      }
+      setGeneratedReset({
+        email: data.email || target.email,
+        code: data.code,
+        expiresAt: data.expiresAt || '',
+      });
+      setCopiedResetCode(false);
+      setCopiedResetLink(false);
+      onNotify(`Kode reset 15 menit dibuat untuk ${target.email}.`, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal membuat kode reset.', 'error');
+    } finally {
+      setGeneratingResetForId(null);
     }
   };
 
@@ -874,6 +915,92 @@ export function AdminView({
                   </button>
                 </div>
 
+                {generatedReset && (
+                  <div className="p-4 rounded-2xl ui-well border border-[var(--accent-readable)]/35 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+                          <KeyRound
+                            className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>Kode Reset Sekali Pakai (Berlaku 15 Menit)</span>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
+                          Untuk akun: <strong className="text-[var(--text-primary)]">{generatedReset.email}</strong>
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setGeneratedReset(null)}
+                        aria-label="Tutup panel kode reset"
+                        className="w-7 h-7 rounded-lg ui-btn ui-btn-ghost flex items-center justify-center shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="px-3 py-1.5 rounded-xl bg-black/25 font-mono text-sm font-bold tracking-widest text-[var(--accent-readable)]">
+                        {generatedReset.code}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(generatedReset.code);
+                            setCopiedResetCode(true);
+                            setTimeout(() => setCopiedResetCode(false), 1800);
+                          } catch {
+                            onNotify('Gagal menyalin kode reset.', 'error');
+                          }
+                        }}
+                        className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-lg ui-btn ui-btn-secondary"
+                      >
+                        {copiedResetCode ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                            <span>Kode Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                            <span>Salin Kode</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const link = `${window.location.origin}/?resetEmail=${encodeURIComponent(
+                              generatedReset.email
+                            )}&resetCode=${encodeURIComponent(generatedReset.code)}`;
+                            await navigator.clipboard.writeText(link);
+                            setCopiedResetLink(true);
+                            setTimeout(() => setCopiedResetLink(false), 1800);
+                          } catch {
+                            onNotify('Gagal menyalin tautan reset.', 'error');
+                          }
+                        }}
+                        className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-lg ui-btn ui-btn-primary"
+                      >
+                        {copiedResetLink ? (
+                          <>
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            <span>Tautan Tersalin</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                            <span>Salin Tautan Reset</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {users.length === 0 ? (
                   <div className="p-6 rounded-2xl ui-well text-center text-xs text-[var(--text-muted)]">
                     Belum ada pengguna terdaftar selain sesi ini.
@@ -920,20 +1047,33 @@ export function AdminView({
                                 </span>
                               </td>
                               <td className="py-3 px-4 text-right whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  disabled={updatingRoleId === u.id || u.isEnvPinnedAdmin}
-                                  onClick={() => void handleToggleUserRole(u)}
-                                  className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-lg ui-btn ui-btn-secondary"
-                                >
-                                  {u.isEnvPinnedAdmin
-                                    ? 'Terkunci'
-                                    : updatingRoleId === u.id
-                                      ? 'Memproses...'
-                                      : isAdmin
-                                        ? 'Jadikan Pengguna'
-                                        : 'Jadikan Admin'}
-                                </button>
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={generatingResetForId === u.id}
+                                    onClick={() => void handleGenerateResetCode(u)}
+                                    className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-secondary"
+                                  >
+                                    <KeyRound className="w-3 h-3" aria-hidden="true" />
+                                    <span>
+                                      {generatingResetForId === u.id ? 'Membuat...' : 'Kode Reset'}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={updatingRoleId === u.id || u.isEnvPinnedAdmin}
+                                    onClick={() => void handleToggleUserRole(u)}
+                                    className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-lg ui-btn ui-btn-secondary"
+                                  >
+                                    {u.isEnvPinnedAdmin
+                                      ? 'Terkunci'
+                                      : updatingRoleId === u.id
+                                        ? 'Memproses...'
+                                        : isAdmin
+                                          ? 'Jadikan Pengguna'
+                                          : 'Jadikan Admin'}
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           );

@@ -161,6 +161,7 @@ export interface AuthUser {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  hasPassword?: boolean;
   createdAt: string;
 }
 

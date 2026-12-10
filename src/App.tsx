@@ -107,6 +107,8 @@ export default function App() {
   const [autoTestScanner, setAutoTestScanner] = useState(false);
   const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [initialResetEmail, setInitialResetEmail] = useState<string | null>(null);
+  const [initialResetCode, setInitialResetCode] = useState<string | null>(null);
   const [, setRenderState] = useState<RenderResult>({
     valid: true,
     error: null,
@@ -168,7 +170,7 @@ export default function App() {
     removeLink: removeDynamicLink,
   } = useDynamicLinks();
 
-  // Detect live ?d=<slug> Dynamic QR redirect visits on load
+  // Detect live ?d=<slug> Dynamic QR redirect visits and ?resetCode=... password reset links on load
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -176,6 +178,14 @@ export default function App() {
       if (slug && slug.trim()) {
         recordDynamicScan(slug.trim());
         setResolvedDynamicSlug(slug.trim());
+      }
+      const resetCode = params.get('resetCode');
+      const resetEmail = params.get('resetEmail');
+      if ((resetCode && resetCode.trim()) || (resetEmail && resetEmail.trim())) {
+        setInitialResetCode(resetCode?.trim() || null);
+        setInitialResetEmail(resetEmail?.trim() || null);
+        setAccountModalOpen(true);
+        window.history.replaceState({}, '', window.location.pathname);
       }
     } catch {
       // Ignore invalid URL search
@@ -490,13 +500,23 @@ export default function App() {
         canClaimAdmin={auth.canClaimAdmin}
         storageMode={auth.storageMode}
         googleOAuthConfigured={auth.googleOAuthConfigured}
+        emailResetConfigured={auth.emailResetConfigured}
         googlePending={auth.googlePending}
+        initialResetEmail={initialResetEmail}
+        initialResetCode={initialResetCode}
+        onClearInitialReset={() => {
+          setInitialResetEmail(null);
+          setInitialResetCode(null);
+        }}
         onLoginEmail={auth.loginWithEmail}
         onRegisterEmail={auth.registerWithEmail}
         onStartGoogleLogin={handleStartGoogleLogin}
         onClaimAdmin={auth.claimAdminAccess}
         onOpenAdminPanel={() => setActiveView('admin')}
         onUpdateProfileName={auth.updateProfileName}
+        onRequestPasswordReset={auth.requestPasswordReset}
+        onConfirmPasswordReset={auth.confirmPasswordReset}
+        onChangePassword={auth.changePassword}
         onLogout={auth.logout}
         onNotify={notify}
       />

@@ -1,3 +1,4 @@
+import { connect } from 'cloudflare:sockets';
 import {
   DEFAULT_SITE_SETTINGS,
   applySiteSettingsToHtml,
@@ -34,6 +35,11 @@ export interface WorkerEnv {
   SESSION_SECRET?: string;
   ADMIN_EMAIL?: string;
   APP_URL?: string;
+  SMTP_HOST?: string;
+  SMTP_PORT?: string;
+  SMTP_USER?: string;
+  SMTP_PASS?: string;
+  EMAIL_FROM?: string;
 }
 
 type UserRole = 'admin' | 'user';
@@ -58,6 +64,7 @@ interface PublicUser {
   avatarUrl: string | null;
   provider: 'email' | 'google';
   role: UserRole;
+  hasPassword: boolean;
   createdAt: string;
 }
 
@@ -148,6 +155,286 @@ function timingSafeEqualStr(a: string, b: string): boolean {
 async function sha256Base64Url(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
   return toBase64Url(new Uint8Array(digest));
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
+  return bytesToHex(new Uint8Array(digest));
+}
+
+const RESET_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateResetCode(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += RESET_CODE_ALPHABET[bytes[i] & 31];
+  }
+  return out;
+}
+
+function normalizeResetCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function escapeHtmlBasic(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toBase64Utf8(value: string): string {
+  const bytes = textEncoder.encode(value);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function wrapBase6476(b64: string): string {
+  return b64.replace(/.{1,76}/g, '$&\r\n').replace(/\r\n$/, '');
+}
+
+function extractEmailAddress(raw: string): string {
+  const clean = raw.replace(/[\r\n]/g, '').trim();
+  const angleMatch = clean.match(/<([^>\s]+@[^>\s]+)>/);
+  return angleMatch ? angleMatch[1] : clean;
+}
+
+function getWorkerSmtpConfig(env: WorkerEnv): {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  fromHeader: string;
+  fromAddress: string;
+} | null {
+  const host = cleanSecret(env.SMTP_HOST).replace(/[\r\n]/g, '');
+  const user = cleanSecret(env.SMTP_USER).replace(/[\r\n]/g, '');
+  const pass = cleanSecret(env.SMTP_PASS).replace(/[\r\n]/g, '');
+  if (!host || !user || !pass) return null;
+
+  const parsedPort = Number.parseInt(cleanSecret(env.SMTP_PORT) || '465', 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 465;
+  const rawFrom = cleanSecret(env.EMAIL_FROM).replace(/[\r\n]/g, '');
+  const fromHeader = rawFrom || `GarisKode <${user}>`;
+  const fromAddress = extractEmailAddress(fromHeader) || user;
+  return { host, port, user, pass, fromHeader, fromAddress };
+}
+
+async function sendSmtpViaCloudflareSocket(
+  cfg: {
+    host: string;
+    port: number;
+    user: string;
+    pass: string;
+    fromHeader: string;
+    fromAddress: string;
+  },
+  message: { to: string; subject: string; text: string; html: string }
+): Promise<void> {
+  const useImplicitTls = cfg.port === 465;
+  let socket = connect(
+    { hostname: cfg.host, port: cfg.port },
+    { secureTransport: useImplicitTls ? 'on' : 'starttls', allowHalfOpen: false }
+  );
+
+  let reader = socket.readable.getReader();
+  let writer = socket.writable.getWriter();
+  let rxBuffer = '';
+
+  const readLine = async (): Promise<string> => {
+    while (true) {
+      const nlIndex = rxBuffer.indexOf('\n');
+      if (nlIndex >= 0) {
+        const line = rxBuffer.slice(0, nlIndex + 1).replace(/\r?\n$/, '');
+        rxBuffer = rxBuffer.slice(nlIndex + 1);
+        return line;
+      }
+      const { value, done } = await reader.read();
+      if (done) {
+        throw new Error('Koneksi SMTP terputus sebelum selesai.');
+      }
+      rxBuffer += textDecoder.decode(value, { stream: true });
+    }
+  };
+
+  const readReply = async (): Promise<{ code: number; text: string }> => {
+    const lines: string[] = [];
+    while (true) {
+      const line = await readLine();
+      lines.push(line);
+      if (/^\d{3}(?: |$)/.test(line)) {
+        const code = Number.parseInt(line.slice(0, 3), 10);
+        return { code, text: lines.join('\n') };
+      }
+    }
+  };
+
+  const writeRaw = async (payload: string): Promise<void> => {
+    await writer.write(textEncoder.encode(payload));
+  };
+
+  const sendCommand = async (cmd: string, expectedCodes: number[]): Promise<{ code: number; text: string }> => {
+    await writeRaw(`${cmd}\r\n`);
+    const reply = await readReply();
+    if (!expectedCodes.includes(reply.code)) {
+      throw new Error(`SMTP error (${reply.code}): ${reply.text.slice(0, 180)}`);
+    }
+    return reply;
+  };
+
+  try {
+    const greeting = await readReply();
+    if (greeting.code !== 220) {
+      throw new Error(`SMTP greeting invalid (${greeting.code}): ${greeting.text.slice(0, 180)}`);
+    }
+
+    const ehloHost = cfg.fromAddress.split('@')[1] || 'gariskode.my.id';
+    let ehloReply = await sendCommand(`EHLO ${ehloHost}`, [250]);
+
+    if (!useImplicitTls) {
+      await sendCommand('STARTTLS', [220]);
+      reader.releaseLock();
+      writer.releaseLock();
+      socket = socket.startTls();
+      reader = socket.readable.getReader();
+      writer = socket.writable.getWriter();
+      rxBuffer = '';
+      ehloReply = await sendCommand(`EHLO ${ehloHost}`, [250]);
+    }
+
+    const supportsPlainOnly =
+      /\bAUTH\b[^\n]*\bPLAIN\b/i.test(ehloReply.text) &&
+      !/\bAUTH\b[^\n]*\bLOGIN\b/i.test(ehloReply.text);
+
+    if (supportsPlainOnly) {
+      const plainToken = toBase64Utf8(`\u0000${cfg.user}\u0000${cfg.pass}`);
+      await sendCommand(`AUTH PLAIN ${plainToken}`, [235]);
+    } else {
+      await sendCommand('AUTH LOGIN', [334]);
+      await sendCommand(toBase64Utf8(cfg.user), [334]);
+      await sendCommand(toBase64Utf8(cfg.pass), [235]);
+    }
+
+    const cleanTo = extractEmailAddress(message.to);
+    await sendCommand(`MAIL FROM:<${cfg.fromAddress}>`, [250]);
+    await sendCommand(`RCPT TO:<${cleanTo}>`, [250, 251]);
+    await sendCommand('DATA', [354]);
+
+    const boundary = `gk_${randomHex(12)}`;
+    const cleanSubject = message.subject.replace(/[\r\n]/g, ' ').trim();
+    const encodedSubject = `=?UTF-8?B?${toBase64Utf8(cleanSubject)}?=`;
+    const dateHeader = new Date().toUTCString();
+    const msgId = `<${crypto.randomUUID()}@${ehloHost}>`;
+
+    const mimeLines = [
+      `Date: ${dateHeader}`,
+      `From: ${cfg.fromHeader}`,
+      `To: <${cleanTo}>`,
+      `Subject: ${encodedSubject}`,
+      `Message-ID: ${msgId}`,
+      'MIME-Version: 1.0',
+      `Content-Type: multipart/alternative; boundary="${boundary}"`,
+      '',
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      wrapBase6476(toBase64Utf8(message.text)),
+      '',
+      `--${boundary}`,
+      'Content-Type: text/html; charset=UTF-8',
+      'Content-Transfer-Encoding: base64',
+      '',
+      wrapBase6476(toBase64Utf8(message.html)),
+      '',
+      `--${boundary}--`,
+      '.',
+      '',
+    ];
+
+    await writeRaw(mimeLines.join('\r\n'));
+    const dataReply = await readReply();
+    if (dataReply.code !== 250) {
+      throw new Error(`SMTP DATA rejected (${dataReply.code}): ${dataReply.text.slice(0, 180)}`);
+    }
+
+    try {
+      await writeRaw('QUIT\r\n');
+    } catch {
+      // Ignore socket close during QUIT
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore
+    }
+    try {
+      writer.releaseLock();
+    } catch {
+      // Ignore
+    }
+    try {
+      await socket.close();
+    } catch {
+      // Ignore
+    }
+  }
+}
+
+async function sendWorkerPasswordResetEmail(
+  env: WorkerEnv,
+  input: { to: string; name: string; code: string; origin: string }
+): Promise<void> {
+  const smtp = getWorkerSmtpConfig(env);
+  if (!smtp) {
+    throw new Error('Konfigurasi SMTP belum lengkap.');
+  }
+  const resetUrl = `${input.origin}/?resetEmail=${encodeURIComponent(
+    input.to
+  )}&resetCode=${encodeURIComponent(input.code)}`;
+  const safeName = escapeHtmlBasic(input.name || 'Pengguna');
+  const safeCode = escapeHtmlBasic(input.code);
+  const safeUrl = escapeHtmlBasic(resetUrl);
+
+  const html = `
+    <div style="font-family: system-ui, -apple-system, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #0f172a; background: #ffffff;">
+      <h2 style="margin: 0 0 12px; font-size: 20px; color: #5b21b6;">Reset Kata Sandi GarisKode</h2>
+      <p style="margin: 0 0 14px; font-size: 14px; line-height: 1.6;">Halo <strong>${safeName}</strong>,</p>
+      <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6;">Gunakan kode verifikasi berikut untuk mengatur ulang kata sandi akun Anda. Kode hanya berlaku selama <strong>15 menit</strong> dan hanya bisa dipakai satu kali:</p>
+      <div style="padding: 14px 18px; background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 12px; font-family: ui-monospace, monospace; font-size: 22px; font-weight: 700; letter-spacing: 3px; text-align: center; color: #4c1d95; margin-bottom: 18px;">
+        ${safeCode}
+      </div>
+      <p style="margin: 0 0 18px; text-align: center;">
+        <a href="${safeUrl}" style="display: inline-block; padding: 11px 20px; background: #7c3aed; color: #ffffff; text-decoration: none; border-radius: 10px; font-weight: 600; font-size: 14px;">Buka Formulir Reset Kata Sandi</a>
+      </p>
+      <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.5;">Jika Anda tidak meminta reset kata sandi, abaikan email ini. Kata sandi akun Anda tidak berubah.</p>
+    </div>
+  `.trim();
+
+  const text = [
+    `Halo ${input.name || 'Pengguna'},`,
+    '',
+    `Kode reset kata sandi GarisKode Anda (berlaku 15 menit): ${input.code}`,
+    `Atau buka tautan ini: ${resetUrl}`,
+    '',
+    'Jika Anda tidak meminta reset kata sandi, abaikan pesan ini.',
+  ].join('\n');
+
+  await sendSmtpViaCloudflareSocket(smtp, {
+    to: input.to,
+    subject: 'Kode Reset Kata Sandi — GarisKode',
+    text,
+    html,
+  });
 }
 
 async function hashPassword(password: string): Promise<string> {
@@ -397,6 +684,23 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       created_at TEXT NOT NULL
     )`
   );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS password_resets (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      email TEXT NOT NULL,
+      token_hash TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    )`
+  );
+  await runD1(
+    env,
+    'CREATE INDEX IF NOT EXISTS idx_password_resets_email_created ON password_resets(email, created_at DESC)'
+  );
   schemaReadyForKey = key;
 }
 
@@ -541,6 +845,7 @@ function toPublicUser(env: WorkerEnv, user: StoredUser): PublicUser {
     avatarUrl: user.avatarUrl,
     provider: user.provider,
     role: effectiveRole(env, user),
+    hasPassword: Boolean(user.passwordHash),
     createdAt: user.createdAt,
   };
 }
@@ -643,6 +948,85 @@ async function createNotification(
     [item.id, userId, item.title, item.message, item.tone, item.category, 0, item.createdAt]
   );
   return item;
+}
+
+async function createWorkerPasswordReset(
+  env: WorkerEnv,
+  input: { userId: string; email: string; tokenHash: string; expiresAt: string }
+): Promise<void> {
+  await ensureSchema(env);
+  const now = new Date().toISOString();
+  const cleanEmail = input.email.trim().toLowerCase();
+  const id = `rst_${crypto.randomUUID()}`;
+  await runD1(
+    env,
+    'UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL',
+    [now, input.userId]
+  );
+  await runD1(
+    env,
+    `INSERT INTO password_resets (id, user_id, email, token_hash, attempts, expires_at, used_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, input.userId, cleanEmail, input.tokenHash, 0, input.expiresAt, null, now]
+  );
+}
+
+async function verifyAndConsumeWorkerPasswordReset(
+  env: WorkerEnv,
+  input: { email: string; tokenHash: string; newPasswordHash: string }
+): Promise<{ ok: boolean; reason?: string; user?: StoredUser }> {
+  await ensureSchema(env);
+  const cleanEmail = input.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+  const rows = await runD1<{
+    id: string;
+    user_id: string;
+    token_hash: string;
+    attempts: number;
+    expires_at: string;
+    used_at: string | null;
+  }>(
+    env,
+    `SELECT id, user_id, token_hash, attempts, expires_at, used_at
+     FROM password_resets
+     WHERE email = ? AND used_at IS NULL
+     ORDER BY created_at DESC LIMIT 1`,
+    [cleanEmail]
+  );
+
+  const active = rows[0];
+  if (!active) {
+    return { ok: false, reason: 'Kode reset tidak ditemukan atau sudah digunakan.' };
+  }
+  if (active.expires_at <= nowIso) {
+    await runD1(env, 'UPDATE password_resets SET used_at = ? WHERE id = ?', [nowIso, active.id]);
+    return { ok: false, reason: 'Kode reset sudah kedaluwarsa. Minta kode baru.' };
+  }
+  if (active.attempts >= 5) {
+    await runD1(env, 'UPDATE password_resets SET used_at = ? WHERE id = ?', [nowIso, active.id]);
+    return { ok: false, reason: 'Terlalu banyak percobaan salah. Minta kode reset baru.' };
+  }
+  if (!timingSafeEqualStr(active.token_hash, input.tokenHash)) {
+    const nextAttempts = active.attempts + 1;
+    await runD1(
+      env,
+      'UPDATE password_resets SET attempts = ?, used_at = CASE WHEN ? >= 5 THEN ? ELSE NULL END WHERE id = ?',
+      [nextAttempts, nextAttempts, nowIso, active.id]
+    );
+    return { ok: false, reason: 'Kode reset tidak cocok.' };
+  }
+
+  await runD1(env, 'UPDATE password_resets SET used_at = ? WHERE id = ?', [nowIso, active.id]);
+  await runD1(env, 'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [
+    input.newPasswordHash,
+    nowIso,
+    active.user_id,
+  ]);
+  const updatedUser = await findUserById(env, active.user_id);
+  if (!updatedUser) {
+    return { ok: false, reason: 'Akun pengguna tidak ditemukan.' };
+  }
+  return { ok: true, user: updatedUser };
 }
 
 async function loadSiteSettings(env: WorkerEnv): Promise<SiteSettingsRecord> {
@@ -786,6 +1170,7 @@ export default {
       const googleConfigured = Boolean(
         cleanSecret(env.GOOGLE_CLIENT_ID) && cleanSecret(env.GOOGLE_CLIENT_SECRET)
       );
+      const emailResetConfigured = Boolean(getWorkerSmtpConfig(env));
 
       try {
         if (method === 'GET' && pathname === '/api/auth/me') {
@@ -804,6 +1189,7 @@ export default {
             canClaimAdmin: claimable,
             storageMode: isD1Ready(env) ? 'cloudflare-d1' : 'local-server',
             googleOAuthConfigured: googleConfigured,
+            emailResetConfigured,
           });
         }
 
@@ -974,6 +1360,143 @@ export default {
           const headers = new Headers();
           headers.append('Set-Cookie', buildCookieHeader(SESSION_COOKIE_NAME, '', { maxAge: 0 }));
           return jsonResponse({ ok: true }, 200, headers);
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/forgot-password') {
+          const body = await readJsonBody(request);
+          const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+          if (!EMAIL_REGEX.test(email) || email.length > 120) {
+            return jsonResponse({ error: 'Masukkan alamat email yang valid.' }, 400);
+          }
+
+          if (!emailResetConfigured) {
+            return jsonResponse({
+              ok: true,
+              emailConfigured: false,
+              message:
+                'Pengiriman email reset otomatis belum aktif di server. Gunakan Masuk dengan Google (jika email sama) atau minta Kode Reset 15 menit dari Admin website.',
+            });
+          }
+
+          const user = await findUserByEmail(env, email);
+          if (user) {
+            const code = generateResetCode();
+            const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+            await createWorkerPasswordReset(env, {
+              userId: user.id,
+              email: user.email,
+              tokenHash: await sha256Hex(code),
+              expiresAt,
+            });
+            try {
+              const appOriginRaw = cleanSecret(env.APP_URL);
+              let publicOrigin = url.origin;
+              if (appOriginRaw && appOriginRaw !== 'MY_APP_URL') {
+                try {
+                  publicOrigin = new URL(appOriginRaw).origin;
+                } catch {
+                  publicOrigin = url.origin;
+                }
+              }
+              await sendWorkerPasswordResetEmail(env, {
+                to: user.email,
+                name: user.name,
+                code,
+                origin: publicOrigin,
+              });
+            } catch (mailErr) {
+              console.error('Worker send reset email failed:', mailErr);
+              return jsonResponse(
+                {
+                  error:
+                    'Gagal mengirim email reset kata sandi via SMTP. Periksa konfigurasi SMTP_HOST, SMTP_PORT, SMTP_USER, dan SMTP_PASS.',
+                },
+                502
+              );
+            }
+          }
+
+          return jsonResponse({
+            ok: true,
+            emailConfigured: true,
+            message:
+              'Jika email terdaftar, kode reset kata sandi (berlaku 15 menit) telah dikirim ke kotak masuk Anda.',
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/reset-password') {
+          const body = await readJsonBody(request);
+          const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+          const code = normalizeResetCode(body.code);
+          const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+          if (!EMAIL_REGEX.test(email) || email.length > 120) {
+            return jsonResponse({ error: 'Format alamat email tidak valid.' }, 400);
+          }
+          if (code.length < 6 || code.length > 16) {
+            return jsonResponse({ error: 'Masukkan kode reset yang valid.' }, 400);
+          }
+          if (newPassword.length < 8 || newPassword.length > 128) {
+            return jsonResponse({ error: 'Kata sandi baru minimal 8 karakter.' }, 400);
+          }
+
+          const result = await verifyAndConsumeWorkerPasswordReset(env, {
+            email,
+            tokenHash: await sha256Hex(code),
+            newPasswordHash: await hashPassword(newPassword),
+          });
+          if (!result.ok || !result.user) {
+            return jsonResponse({ error: result.reason || 'Kode reset tidak valid.' }, 400);
+          }
+
+          await createNotification(env, result.user.id, {
+            title: 'Kata Sandi Direset',
+            message: 'Kata sandi akun GarisKode Anda berhasil diperbarui melalui kode reset.',
+            tone: 'success',
+            category: 'account',
+          });
+
+          return jsonResponse({
+            ok: true,
+            message: 'Kata sandi berhasil diperbarui. Silakan masuk menggunakan kata sandi baru Anda.',
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/auth/change-password') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          const body = await readJsonBody(request);
+          const currentPassword =
+            typeof body.currentPassword === 'string' ? body.currentPassword : '';
+          const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+          if (newPassword.length < 8 || newPassword.length > 128) {
+            return jsonResponse({ error: 'Kata sandi baru minimal 8 karakter.' }, 400);
+          }
+          if (user.passwordHash) {
+            const valid = await verifyPassword(currentPassword, user.passwordHash);
+            if (!currentPassword || !valid) {
+              return jsonResponse({ error: 'Kata sandi saat ini salah.' }, 401);
+            }
+          }
+
+          const now = new Date().toISOString();
+          await runD1(env, 'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [
+            await hashPassword(newPassword),
+            now,
+            user.id,
+          ]);
+          const updated = await findUserById(env, user.id);
+          if (!updated) return jsonResponse({ error: 'Akun tidak ditemukan.' }, 404);
+
+          await createNotification(env, updated.id, {
+            title: 'Kata Sandi Diperbarui',
+            message: 'Kata sandi akun Anda berhasil diubah.',
+            tone: 'success',
+            category: 'account',
+          });
+
+          return jsonResponse({ ok: true, user: toPublicUser(env, updated) });
         }
 
         if (method === 'GET' && pathname === '/api/auth/google/url') {
@@ -1470,6 +1993,42 @@ export default {
           ]);
           const updated = await findUserById(env, target.id);
           return jsonResponse({ user: updated ? toPublicUser(env, updated) : null });
+        }
+
+        if (
+          method === 'POST' &&
+          pathname.startsWith('/api/admin/users/') &&
+          pathname.endsWith('/reset-code')
+        ) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse(
+              { error: 'Hanya Admin website yang dapat membuat kode reset.' },
+              403
+            );
+          }
+          const targetId = decodeURIComponent(
+            pathname.slice('/api/admin/users/'.length, -'/reset-code'.length)
+          );
+          if (!targetId) return jsonResponse({ error: 'ID pengguna tidak valid.' }, 400);
+          const target = await findUserById(env, targetId);
+          if (!target) return jsonResponse({ error: 'Pengguna tidak ditemukan.' }, 404);
+
+          const code = generateResetCode();
+          const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+          await createWorkerPasswordReset(env, {
+            userId: target.id,
+            email: target.email,
+            tokenHash: await sha256Hex(code),
+            expiresAt,
+          });
+
+          return jsonResponse({
+            code,
+            expiresAt,
+            email: target.email,
+          });
         }
 
         return jsonResponse({ error: 'Endpoint API tidak ditemukan.' }, 404);

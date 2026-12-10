@@ -8,6 +8,7 @@ interface AuthState {
   canClaimAdmin: boolean;
   storageMode: StorageMode;
   googleOAuthConfigured: boolean;
+  emailResetConfigured: boolean;
 }
 
 export function useAuth() {
@@ -17,6 +18,7 @@ export function useAuth() {
     canClaimAdmin: false,
     storageMode: 'local-server',
     googleOAuthConfigured: false,
+    emailResetConfigured: false,
   });
   const [googlePending, setGooglePending] = useState(false);
 
@@ -43,6 +45,7 @@ export function useAuth() {
         canClaimAdmin?: boolean;
         storageMode?: StorageMode;
         googleOAuthConfigured?: boolean;
+        emailResetConfigured?: boolean;
       }>(res);
       setState({
         user: data.authenticated ? data.user : null,
@@ -50,6 +53,7 @@ export function useAuth() {
         canClaimAdmin: Boolean(data.canClaimAdmin),
         storageMode: data.storageMode === 'cloudflare-d1' ? 'cloudflare-d1' : 'local-server',
         googleOAuthConfigured: Boolean(data.googleOAuthConfigured),
+        emailResetConfigured: Boolean(data.emailResetConfigured),
       });
       return data.authenticated ? data.user : null;
     } catch {
@@ -169,6 +173,63 @@ export function useAuth() {
     }
   }, []);
 
+  const requestPasswordReset = useCallback(async (email: string) => {
+    const res = await fetch('/api/auth/forgot-password', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await parseApiJson<{
+      ok?: boolean;
+      emailConfigured?: boolean;
+      message?: string;
+      error?: string;
+    }>(res);
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal meminta reset kata sandi.');
+    }
+    return {
+      emailConfigured: Boolean(data.emailConfigured),
+      message: data.message || 'Permintaan reset diproses.',
+    };
+  }, []);
+
+  const confirmPasswordReset = useCallback(
+    async (payload: { email: string; code: string; newPassword: string }) => {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseApiJson<{ ok?: boolean; message?: string; error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal mereset kata sandi.');
+      }
+      return data.message || 'Kata sandi berhasil diperbarui.';
+    },
+    []
+  );
+
+  const changePassword = useCallback(
+    async (payload: { currentPassword?: string; newPassword: string }) => {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await parseApiJson<{ ok?: boolean; user?: AuthUser; error?: string }>(res);
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Gagal mengubah kata sandi.');
+      }
+      setState((prev) => ({ ...prev, user: data.user ?? prev.user }));
+      return data.user;
+    },
+    []
+  );
+
   const startGoogleLogin = useCallback(
     async (callbacks?: {
       onSuccess?: (user: AuthUser | null) => void;
@@ -266,6 +327,7 @@ export function useAuth() {
     canClaimAdmin: state.canClaimAdmin,
     storageMode: state.storageMode,
     googleOAuthConfigured: state.googleOAuthConfigured,
+    emailResetConfigured: state.emailResetConfigured,
     googlePending,
     refreshSession,
     registerWithEmail,
@@ -273,6 +335,9 @@ export function useAuth() {
     startGoogleLogin,
     claimAdminAccess,
     updateProfileName,
+    requestPasswordReset,
+    confirmPasswordReset,
+    changePassword,
     logout,
   };
 }

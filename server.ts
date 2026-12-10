@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import nodemailer from 'nodemailer';
 import { createServer as createViteServer } from 'vite';
 import {
   D1ConfigError,
@@ -12,6 +13,7 @@ import {
   clearUserNotifications,
   countAdminUsers,
   createEmailUser,
+  createPasswordResetRecord,
   createUserNotification,
   deleteUserBarcode,
   findUserByEmail,
@@ -29,8 +31,10 @@ import {
   saveUserBarcode,
   toPublicUser,
   updateUserName,
+  updateUserPasswordHash,
   updateUserRole,
   upsertGoogleUser,
+  verifyAndConsumePasswordReset,
 } from './server/cloudflareStore.ts';
 import {
   applySiteSettingsToHtml,
@@ -153,6 +157,134 @@ function isGoogleOAuthConfigured(): boolean {
   );
 }
 
+const RESET_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateResetCode(): string {
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += RESET_CODE_ALPHABET[crypto.randomInt(0, RESET_CODE_ALPHABET.length)];
+  }
+  return out;
+}
+
+function normalizeResetCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function escapeHtmlBasic(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getSmtpConfig(): {
+  host: string;
+  port: number;
+  user: string;
+  pass: string;
+  from: string;
+} | null {
+  const host = cleanSecret(process.env['SMTP_HOST']);
+  const user = cleanSecret(process.env['SMTP_USER']);
+  const pass = cleanSecret(process.env['SMTP_PASS']);
+  if (!host || !user || !pass) return null;
+
+  const parsedPort = Number.parseInt(cleanSecret(process.env['SMTP_PORT']) || '465', 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 && parsedPort <= 65535 ? parsedPort : 465;
+  const rawFrom = cleanSecret(process.env['EMAIL_FROM']).replace(/[\r\n]/g, '');
+  const from = rawFrom || `GarisKode <${user}>`;
+  return { host, port, user, pass, from };
+}
+
+function isEmailResetConfigured(): boolean {
+  return Boolean(getSmtpConfig());
+}
+
+function resolvePublicOrigin(req: Request): string {
+  const rawAppUrl = cleanSecret(process.env['APP_URL']);
+  if (rawAppUrl && rawAppUrl !== 'MY_APP_URL') {
+    try {
+      return new URL(rawAppUrl).origin;
+    } catch {
+      // Fallback to request host
+    }
+  }
+  const host = req.get('host');
+  if (host) return `${req.protocol}://${host}`;
+  return 'https://gariskode.my.id';
+}
+
+async function sendPasswordResetEmail(input: {
+  to: string;
+  name: string;
+  code: string;
+  origin: string;
+}): Promise<void> {
+  const smtp = getSmtpConfig();
+  if (!smtp) {
+    throw new Error('Konfigurasi SMTP belum lengkap.');
+  }
+  const resetUrl = `${input.origin}/?resetEmail=${encodeURIComponent(
+    input.to
+  )}&resetCode=${encodeURIComponent(input.code)}`;
+  const safeName = escapeHtmlBasic(input.name || 'Pengguna');
+  const safeCode = escapeHtmlBasic(input.code);
+  const safeUrl = escapeHtmlBasic(resetUrl);
+
+  const html = `
+    <div style="font-family: system-ui, -apple-system, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #0f172a; background: #ffffff;">
+      <h2 style="margin: 0 0 12px; font-size: 20px; color: #5b21b6;">Reset Kata Sandi GarisKode</h2>
+      <p style="margin: 0 0 14px; font-size: 14px; line-height: 1.6;">Halo <strong>${safeName}</strong>,</p>
+      <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.6;">Gunakan kode verifikasi berikut untuk mengatur ulang kata sandi akun Anda. Kode hanya berlaku selama <strong>15 menit</strong> dan hanya bisa dipakai satu kali:</p>
+      <div style="padding: 14px 18px; background: #f5f3ff; border: 1px solid #ddd6fe; border-radius: 12px; font-family: ui-monospace, monospace; font-size: 22px; font-weight: 700; letter-spacing: 3px; text-align: center; color: #4c1d95; margin-bottom: 18px;">
+        ${safeCode}
+      </div>
+      <p style="margin: 0 0 18px; text-align: center;">
+        <a href="${safeUrl}" style="display: inline-block; padding: 11px 20px; background: #7c3aed; color: #ffffff; text-decoration: none; border-radius: 10px; font-weight: 600; font-size: 14px;">Buka Formulir Reset Kata Sandi</a>
+      </p>
+      <p style="margin: 0; font-size: 12px; color: #64748b; line-height: 1.5;">Jika Anda tidak meminta reset kata sandi, abaikan email ini. Kata sandi akun Anda tidak berubah.</p>
+    </div>
+  `.trim();
+
+  const text = [
+    `Halo ${input.name || 'Pengguna'},`,
+    '',
+    `Kode reset kata sandi GarisKode Anda (berlaku 15 menit): ${input.code}`,
+    `Atau buka tautan ini: ${resetUrl}`,
+    '',
+    'Jika Anda tidak meminta reset kata sandi, abaikan pesan ini.',
+  ].join('\n');
+
+  const transporter = nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.port === 465,
+    auth: {
+      user: smtp.user,
+      pass: smtp.pass,
+    },
+    connectionTimeout: 12_000,
+    greetingTimeout: 12_000,
+    socketTimeout: 15_000,
+  });
+
+  await transporter.sendMail({
+    from: smtp.from,
+    to: input.to.replace(/[\r\n]/g, ''),
+    subject: 'Kode Reset Kata Sandi — GarisKode',
+    text,
+    html,
+  });
+}
+
 function requireAllowedOrigin(req: Request, res: Response, next: NextFunction): void {
   if (!isAllowedRequestOrigin(req.headers.origin)) {
     res.status(403).json({ error: 'Origin permintaan tidak diizinkan.' });
@@ -201,6 +333,7 @@ app.get('/api/auth/me', async (req, res) => {
       canClaimAdmin,
       storageMode: isCloudflareD1Configured() ? 'cloudflare-d1' : 'local-server',
       googleOAuthConfigured: isGoogleOAuthConfigured(),
+      emailResetConfigured: isEmailResetConfigured(),
     });
   } catch (err) {
     console.error('Auth status error:', err);
@@ -370,6 +503,173 @@ app.post('/api/auth/logout', requireAllowedOrigin, (req, res) => {
   deleteUserSession(sid);
   res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
   res.json({ ok: true });
+});
+
+app.post('/api/auth/forgot-password', requireAllowedOrigin, async (req, res) => {
+  try {
+    const body = (req.body || {}) as { email?: unknown };
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!EMAIL_REGEX.test(email) || email.length > 120) {
+      res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
+      return;
+    }
+
+    const emailConfigured = isEmailResetConfigured();
+    if (!emailConfigured) {
+      res.json({
+        ok: true,
+        emailConfigured: false,
+        message:
+          'Pengiriman email reset otomatis belum aktif di server. Gunakan Masuk dengan Google (jika email sama) atau minta Kode Reset 15 menit dari Admin website.',
+      });
+      return;
+    }
+
+    const user = await findUserByEmail(email);
+    if (user) {
+      const code = generateResetCode();
+      const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+      await createPasswordResetRecord({
+        userId: user.id,
+        email: user.email,
+        tokenHash: sha256Hex(code),
+        expiresAt,
+      });
+      try {
+        await sendPasswordResetEmail({
+          to: user.email,
+          name: user.name,
+          code,
+          origin: resolvePublicOrigin(req),
+        });
+      } catch (mailErr) {
+        console.error('Send password reset email failed:', mailErr);
+        res.status(502).json({
+          error:
+            'Gagal mengirim email reset kata sandi via SMTP. Periksa konfigurasi SMTP_HOST, SMTP_PORT, SMTP_USER, dan SMTP_PASS.',
+        });
+        return;
+      }
+    }
+
+    res.json({
+      ok: true,
+      emailConfigured: true,
+      message:
+        'Jika email terdaftar, kode reset kata sandi (berlaku 15 menit) telah dikirim ke kotak masuk Anda.',
+    });
+  } catch (err) {
+    console.error('Forgot password error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memproses permintaan reset kata sandi.',
+    });
+  }
+});
+
+app.post('/api/auth/reset-password', requireAllowedOrigin, async (req, res) => {
+  try {
+    const body = (req.body || {}) as {
+      email?: unknown;
+      code?: unknown;
+      newPassword?: unknown;
+    };
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const code = normalizeResetCode(body.code);
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!EMAIL_REGEX.test(email) || email.length > 120) {
+      res.status(400).json({ error: 'Format alamat email tidak valid.' });
+      return;
+    }
+    if (code.length < 6 || code.length > 16) {
+      res.status(400).json({ error: 'Masukkan kode reset yang valid.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
+      return;
+    }
+
+    const result = await verifyAndConsumePasswordReset({
+      email,
+      tokenHash: sha256Hex(code),
+      newPasswordHash: hashPassword(newPassword),
+    });
+
+    if (!result.ok || !result.user) {
+      res.status(400).json({ error: result.reason || 'Kode reset tidak valid.' });
+      return;
+    }
+
+    await createUserNotification(result.user.id, {
+      title: 'Kata Sandi Direset',
+      message: 'Kata sandi akun GarisKode Anda berhasil diperbarui melalui kode reset.',
+      tone: 'success',
+      category: 'account',
+    });
+
+    res.json({
+      ok: true,
+      message: 'Kata sandi berhasil diperbarui. Silakan masuk menggunakan kata sandi baru Anda.',
+    });
+  } catch (err) {
+    console.error('Reset password error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal mereset kata sandi.',
+    });
+  }
+});
+
+app.post('/api/auth/change-password', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Silakan masuk terlebih dahulu.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      currentPassword?: unknown;
+      newPassword?: unknown;
+    };
+    const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'Kata sandi baru minimal 8 karakter.' });
+      return;
+    }
+
+    if (user.passwordHash) {
+      if (!currentPassword || !verifyPassword(currentPassword, user.passwordHash)) {
+        res.status(401).json({ error: 'Kata sandi saat ini salah.' });
+        return;
+      }
+    }
+
+    const updated = await updateUserPasswordHash(user.id, hashPassword(newPassword));
+    if (!updated) {
+      res.status(404).json({ error: 'Akun tidak ditemukan.' });
+      return;
+    }
+
+    await createUserNotification(updated.id, {
+      title: 'Kata Sandi Diperbarui',
+      message: 'Kata sandi akun Anda berhasil diubah.',
+      tone: 'success',
+      category: 'account',
+    });
+
+    res.json({
+      ok: true,
+      user: toPublicUser(updated),
+    });
+  } catch (err) {
+    console.error('Change password error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal mengubah kata sandi.',
+    });
+  }
 });
 
 // Google OAuth 2.0 Popup Flow
@@ -903,6 +1203,44 @@ app.patch('/api/admin/users/:id/role', requireAllowedOrigin, async (req, res) =>
     console.error('Update user role error:', err);
     res.status(500).json({
       error: err instanceof D1ConfigError ? err.message : 'Gagal mengubah peran pengguna.',
+    });
+  }
+});
+
+app.post('/api/admin/users/:id/reset-code', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const targetId = req.params['id'];
+    if (!targetId) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+
+    const target = await findUserById(targetId);
+    if (!target) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    const code = generateResetCode();
+    const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+    await createPasswordResetRecord({
+      userId: target.id,
+      email: target.email,
+      tokenHash: sha256Hex(code),
+      expiresAt,
+    });
+
+    res.json({
+      code,
+      expiresAt,
+      email: target.email,
+    });
+  } catch (err) {
+    console.error('Admin reset code error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal membuat kode reset kata sandi.',
     });
   }
 });
