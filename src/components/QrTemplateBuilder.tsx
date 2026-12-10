@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { buildVCardPayload } from '../utils/vcardBatchPresets';
+import { ThemedSelect } from './ThemedSelect';
 
 type QrPresetType = 'text' | 'vcard' | 'wifi' | 'whatsapp' | 'email';
 
@@ -369,20 +370,25 @@ export function QrTemplateBuilder({
               >
                 Keamanan
               </label>
-              <select
+              <ThemedSelect
                 id="qr-wifi-auth"
+                ariaLabel="Keamanan Wi-Fi"
+                menuTitle="Enkripsi Wi-Fi"
                 value={wifiAuth}
-                onChange={(e) => {
-                  const nextAuth = e.target.value as 'WPA' | 'WEP' | 'nopass';
+                onChange={(val) => {
+                  const nextAuth = val as 'WPA' | 'WEP' | 'nopass';
                   setWifiAuth(nextAuth);
                   applyWifi(wifiSsid, wifiPass, nextAuth);
                 }}
-                className="w-full min-h-[44px] px-2.5 py-2 text-base sm:text-sm rounded-xl ui-input"
-              >
-                <option value="WPA" className="text-neutral-900">WPA / WPA2</option>
-                <option value="WEP" className="text-neutral-900">WEP</option>
-                <option value="nopass" className="text-neutral-900">Tanpa Sandi</option>
-              </select>
+                options={[
+                  { value: 'WPA', label: 'WPA / WPA2', hint: 'Standar modern (disarankan)' },
+                  { value: 'WEP', label: 'WEP', hint: 'Router lama' },
+                  { value: 'nopass', label: 'Tanpa Sandi', hint: 'Jaringan terbuka' },
+                ]}
+                triggerClassName="min-h-[44px] px-2.5 py-2 rounded-xl"
+                valueClassName="text-base sm:text-sm font-medium"
+                menuMinWidth={210}
+              />
             </div>
             <div>
               <label

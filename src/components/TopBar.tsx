@@ -174,7 +174,7 @@ export function TopBar({
             <div
               role="menu"
               aria-label="Pilih tema antarmuka"
-              className="absolute right-0 mt-2 w-64 ui-panel rounded-2xl p-1.5 z-50 animate-fade-in"
+              className="absolute right-0 mt-2 w-64 ui-dropdown rounded-2xl p-1.5 z-50 animate-fade-in"
             >
               <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
                 Gaya Tampilan

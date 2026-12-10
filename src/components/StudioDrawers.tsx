@@ -32,6 +32,7 @@ import type {
   TextPosition,
 } from '../types/barcode';
 import { isValidHex } from '../utils/barcodeEngine';
+import { ThemedSelect } from './ThemedSelect';
 
 export type StudioDrawerTab = 'none' | 'color' | 'logo' | 'frame' | 'layout';
 
@@ -1147,29 +1148,37 @@ export function StudioDrawers({
                 Aktif: {matrixSize ? `${matrixSize}×${matrixSize}` : '—'}
               </span>
             </div>
-            <select
+            <ThemedSelect
               id="qr-matrix-select"
+              ariaLabel="Jumlah Matriks QR (Versi)"
+              menuTitle="Jumlah Matriks QR (Versi)"
               value={String(config.qrVersion)}
-              onChange={(e) => {
-                const raw = e.target.value;
+              onChange={(raw) => {
                 const next: QrVersionOption =
                   raw === 'auto' ? 'auto' : (parseInt(raw, 10) as QrVersionOption);
                 onUpdateConfig({ qrVersion: next });
               }}
-              className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm font-medium rounded-xl ui-input cursor-pointer"
-            >
-              {QR_MATRIX_VERSIONS.map((item) => (
-                <option key={String(item.id)} value={String(item.id)} className="text-neutral-900">
-                  {item.label} — {item.hint}
-                </option>
-              ))}
-              {typeof config.qrVersion === 'number' &&
-                !QR_MATRIX_VERSIONS.some((item) => item.id === config.qrVersion) && (
-                  <option value={String(config.qrVersion)} className="text-neutral-900">
-                    {config.qrVersion * 4 + 17}×{config.qrVersion * 4 + 17} (V{config.qrVersion}) — Hasil kloning presisi
-                  </option>
-                )}
-            </select>
+              options={[
+                ...QR_MATRIX_VERSIONS.map((item) => ({
+                  value: String(item.id),
+                  label: item.label,
+                  hint: item.hint,
+                })),
+                ...(typeof config.qrVersion === 'number' &&
+                !QR_MATRIX_VERSIONS.some((item) => item.id === config.qrVersion)
+                  ? [
+                      {
+                        value: String(config.qrVersion),
+                        label: `${config.qrVersion * 4 + 17}×${config.qrVersion * 4 + 17} (V${config.qrVersion})`,
+                        hint: 'Hasil kloning presisi',
+                      },
+                    ]
+                  : []),
+              ]}
+              triggerClassName="min-h-[44px] px-3 py-2 rounded-xl"
+              valueClassName="text-base sm:text-sm font-medium"
+              menuMinWidth={260}
+            />
           </div>
 
           {/* Error Correction Level */}
@@ -1342,19 +1351,23 @@ export function StudioDrawers({
             className="w-full min-h-[42px] px-3 py-2 text-base sm:text-xs rounded-xl ui-input"
           />
           <div className="grid grid-cols-2 gap-2.5">
-            <select
-              aria-label="Jenis huruf"
+            <ThemedSelect
+              ariaLabel="Jenis huruf"
+              menuTitle="Jenis Huruf Label"
               value={config.fontFamily}
-              onChange={(e) =>
-                onUpdateConfig({ fontFamily: e.target.value as BarcodeFontFamily })
+              onChange={(val) =>
+                onUpdateConfig({ fontFamily: val as BarcodeFontFamily })
               }
-              className="min-h-[40px] px-2.5 py-2 text-xs rounded-xl ui-input"
-            >
-              <option value="JetBrains Mono" className="text-neutral-900">JetBrains Mono</option>
-              <option value="DM Sans" className="text-neutral-900">DM Sans</option>
-              <option value="Plus Jakarta Sans" className="text-neutral-900">Plus Jakarta Sans</option>
-              <option value="monospace" className="text-neutral-900">System Mono</option>
-            </select>
+              options={[
+                { value: 'JetBrains Mono', label: 'JetBrains Mono', fontFamily: 'JetBrains Mono, monospace' },
+                { value: 'DM Sans', label: 'DM Sans', fontFamily: 'DM Sans, sans-serif' },
+                { value: 'Plus Jakarta Sans', label: 'Plus Jakarta Sans', fontFamily: 'Plus Jakarta Sans, sans-serif' },
+                { value: 'monospace', label: 'System Mono', fontFamily: 'monospace' },
+              ]}
+              triggerClassName="min-h-[40px] px-2.5 py-2 rounded-xl"
+              valueClassName="text-xs font-medium"
+              menuMinWidth={200}
+            />
 
             <div className="ui-well grid grid-cols-2 gap-0.5 p-0.5 rounded-xl">
               {(

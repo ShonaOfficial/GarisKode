@@ -11,6 +11,7 @@ import { SYMBOLOGIES } from '../data/barcodePresets';
 import type { BarcodeConfig, BarcodeFormat, PngScale, SavedBarcodeItem } from '../types/barcode';
 import { exportBarcodeAsPng, exportBarcodeAsSvg } from '../utils/barcodeEngine';
 import { BarcodeSvg } from './BarcodeSvg';
+import { ThemedSelect } from './ThemedSelect';
 
 interface HistoryViewProps {
   items: SavedBarcodeItem[];
@@ -104,19 +105,25 @@ export function HistoryView({
             />
           </div>
 
-          <select
-            aria-label="Filter berdasarkan simbologi"
+          <ThemedSelect
+            ariaLabel="Filter berdasarkan simbologi"
+            menuTitle="Filter Simbologi"
             value={formatFilter}
-            onChange={(e) => setFormatFilter(e.target.value as 'ALL' | BarcodeFormat)}
-            className="px-3.5 py-2.5 text-sm rounded-xl ui-input"
-          >
-            <option value="ALL">Semua Format ({items.length})</option>
-            {SYMBOLOGIES.map((sym) => (
-              <option key={sym.id} value={sym.id}>
-                {sym.name}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => setFormatFilter(val as 'ALL' | BarcodeFormat)}
+            options={[
+              { value: 'ALL', label: `Semua Format (${items.length})` },
+              ...SYMBOLOGIES.map((sym) => ({
+                value: sym.id,
+                label: sym.name,
+                hint: sym.shortDesc,
+              })),
+            ]}
+            className="sm:w-56 shrink-0"
+            triggerClassName="min-h-[42px] px-3.5 py-2.5 rounded-xl"
+            valueClassName="text-sm font-medium"
+            menuMinWidth={230}
+            align="right"
+          />
         </div>
       )}
 

@@ -57,6 +57,7 @@ import { BarcodeSvg } from './BarcodeSvg';
 import { DynamicQrPanel } from './DynamicQrPanel';
 import { QrTemplateBuilder } from './QrTemplateBuilder';
 import { StudioDrawers, type StudioDrawerTab } from './StudioDrawers';
+import { ThemedSelect } from './ThemedSelect';
 
 type ZoomLevel = 'fit' | '100' | '150';
 
@@ -736,41 +737,39 @@ export function StudioView({
                 </div>
 
                 {/* Quick Matrix Version Picker (21x21, 25x25, etc.) */}
-                <div className="ui-input flex items-center gap-2 min-h-[44px] px-3 py-1 rounded-xl">
-                  <label
-                    htmlFor="quick-qr-matrix"
-                    className="text-xs text-[var(--text-muted)] whitespace-nowrap shrink-0"
-                  >
-                    Matriks:
-                  </label>
-                  <select
-                    id="quick-qr-matrix"
-                    value={String(config.qrVersion)}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      const next: QrVersionOption =
-                        raw === 'auto' ? 'auto' : (parseInt(raw, 10) as QrVersionOption);
-                      updateConfig({ qrVersion: next });
-                    }}
-                    className="flex-1 min-w-0 bg-transparent font-mono text-base sm:text-xs font-semibold text-[var(--text-primary)] focus:outline-none cursor-pointer"
-                  >
-                    {QR_MATRIX_VERSIONS.map((item) => (
-                      <option
-                        key={String(item.id)}
-                        value={String(item.id)}
-                        className="text-neutral-900"
-                      >
-                        {item.label}
-                      </option>
-                    ))}
-                    {typeof config.qrVersion === 'number' &&
-                      !QR_MATRIX_VERSIONS.some((item) => item.id === config.qrVersion) && (
-                        <option value={String(config.qrVersion)} className="text-neutral-900">
-                          {config.qrVersion * 4 + 17}×{config.qrVersion * 4 + 17} (V{config.qrVersion})
-                        </option>
-                      )}
-                  </select>
-                </div>
+                <ThemedSelect
+                  id="quick-qr-matrix"
+                  ariaLabel="Ukuran Matriks QR"
+                  prefixLabel="Matriks:"
+                  menuTitle="Ukuran Matriks QR"
+                  value={String(config.qrVersion)}
+                  onChange={(raw) => {
+                    const next: QrVersionOption =
+                      raw === 'auto' ? 'auto' : (parseInt(raw, 10) as QrVersionOption);
+                    updateConfig({ qrVersion: next });
+                  }}
+                  options={[
+                    ...QR_MATRIX_VERSIONS.map((item) => ({
+                      value: String(item.id),
+                      label: item.label,
+                      hint: item.hint,
+                    })),
+                    ...(typeof config.qrVersion === 'number' &&
+                    !QR_MATRIX_VERSIONS.some((item) => item.id === config.qrVersion)
+                      ? [
+                          {
+                            value: String(config.qrVersion),
+                            label: `${config.qrVersion * 4 + 17}×${config.qrVersion * 4 + 17} (V${config.qrVersion})`,
+                            hint: 'Hasil kloning presisi',
+                          },
+                        ]
+                      : []),
+                  ]}
+                  triggerClassName="min-h-[44px] px-3 py-1 rounded-xl"
+                  valueClassName="font-mono text-base sm:text-xs font-semibold"
+                  menuMinWidth={260}
+                  align="right"
+                />
               </div>
 
               {config.qrMode === 'dynamic' ? (
@@ -835,26 +834,22 @@ export function StudioView({
                 </div>
               </div>
 
-              <div className="ui-input flex items-center gap-2.5 min-h-[46px] px-3.5 py-2 rounded-xl">
-                <label
-                  htmlFor="barcode-format"
-                  className="text-xs sm:text-sm text-[var(--text-muted)] whitespace-nowrap shrink-0"
-                >
-                  Tipe:
-                </label>
-                <select
-                  id="barcode-format"
-                  value={config.format}
-                  onChange={(e) => handleFormatChange(e.target.value as BarcodeFormat)}
-                  className="flex-1 min-w-0 bg-transparent text-base sm:text-sm font-medium text-[var(--text-primary)] focus:outline-none cursor-pointer"
-                >
-                  {linearSymbologies.map((sym) => (
-                    <option key={sym.id} value={sym.id} className="text-neutral-900">
-                      {sym.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ThemedSelect
+                id="barcode-format"
+                ariaLabel="Tipe Simbologi Barcode"
+                prefixLabel="Tipe:"
+                menuTitle="Simbologi Barcode 1D"
+                value={config.format}
+                onChange={(val) => handleFormatChange(val as BarcodeFormat)}
+                options={linearSymbologies.map((sym) => ({
+                  value: sym.id,
+                  label: sym.name,
+                  hint: sym.shortDesc,
+                }))}
+                triggerClassName="min-h-[46px] px-3.5 py-2 rounded-xl"
+                valueClassName="text-base sm:text-sm font-medium"
+                menuMinWidth={270}
+              />
             </div>
           )}
 
