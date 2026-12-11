@@ -339,7 +339,8 @@ async function zlibDeflate(raw: Uint8Array): Promise<Uint8Array> {
 
 /**
  * Encodes a 1-bit monochrome bitmap (0 = background, 1 = foreground) into a
- * standards-compliant 2-color Indexed PNG (supports optional transparent background).
+ * universally compatible 8-bit Truecolor PNG (24-bit RGB when opaque,
+ * 32-bit RGBA when transparent) for Google Sheets, Excel, and web clients.
  */
 async function encodeMonochromePng(
   width: number,
@@ -349,17 +350,43 @@ async function encodeMonochromePng(
   bgHex: string,
   transparent: boolean
 ): Promise<Uint8Array> {
-  const rowBytes = Math.ceil(width / 8);
+  const [bgR, bgG, bgB] = hexToRgb(bgHex);
+  const [fgR, fgG, fgB] = hexToRgb(fgHex);
+  const channels = transparent ? 4 : 3;
+  const rowBytes = width * channels;
   const rawScanlines = new Uint8Array(height * (1 + rowBytes));
 
   for (let y = 0; y < height; y++) {
     const rowStart = y * (1 + rowBytes);
     rawScanlines[rowStart] = 0; // Filter type 0 (None)
     const pixelRowOffset = y * width;
-    for (let x = 0; x < width; x++) {
-      if (pixels[pixelRowOffset + x]) {
-        const byteIdx = rowStart + 1 + (x >>> 3);
-        rawScanlines[byteIdx] |= 0x80 >>> (x & 7);
+    let outIdx = rowStart + 1;
+
+    if (transparent) {
+      for (let x = 0; x < width; x++) {
+        if (pixels[pixelRowOffset + x]) {
+          rawScanlines[outIdx++] = fgR;
+          rawScanlines[outIdx++] = fgG;
+          rawScanlines[outIdx++] = fgB;
+          rawScanlines[outIdx++] = 255;
+        } else {
+          rawScanlines[outIdx++] = bgR;
+          rawScanlines[outIdx++] = bgG;
+          rawScanlines[outIdx++] = bgB;
+          rawScanlines[outIdx++] = 0;
+        }
+      }
+    } else {
+      for (let x = 0; x < width; x++) {
+        if (pixels[pixelRowOffset + x]) {
+          rawScanlines[outIdx++] = fgR;
+          rawScanlines[outIdx++] = fgG;
+          rawScanlines[outIdx++] = fgB;
+        } else {
+          rawScanlines[outIdx++] = bgR;
+          rawScanlines[outIdx++] = bgG;
+          rawScanlines[outIdx++] = bgB;
+        }
       }
     }
   }
@@ -367,15 +394,11 @@ async function encodeMonochromePng(
   const ihdr = new Uint8Array(13);
   writeUint32BE(ihdr, 0, width);
   writeUint32BE(ihdr, 4, height);
-  ihdr[8] = 1; // Bit depth = 1
-  ihdr[9] = 3; // Color type = 3 (Indexed-color)
+  ihdr[8] = 8; // Bit depth = 8
+  ihdr[9] = transparent ? 6 : 2; // Color type = 6 (RGBA) or 2 (RGB)
   ihdr[10] = 0; // Compression
   ihdr[11] = 0; // Filter
   ihdr[12] = 0; // Interlace
-
-  const [bgR, bgG, bgB] = hexToRgb(bgHex);
-  const [fgR, fgG, fgB] = hexToRgb(fgHex);
-  const plte = new Uint8Array([bgR, bgG, bgB, fgR, fgG, fgB]);
 
   const compressedIdat = await zlibDeflate(rawScanlines);
 
@@ -383,13 +406,9 @@ async function encodeMonochromePng(
   const chunks: Uint8Array[] = [
     signature,
     makePngChunk('IHDR', ihdr),
-    makePngChunk('PLTE', plte),
+    makePngChunk('IDAT', compressedIdat),
+    makePngChunk('IEND', new Uint8Array(0)),
   ];
-  if (transparent) {
-    chunks.push(makePngChunk('tRNS', new Uint8Array([0])));
-  }
-  chunks.push(makePngChunk('IDAT', compressedIdat));
-  chunks.push(makePngChunk('IEND', new Uint8Array(0)));
 
   const totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
   const png = new Uint8Array(totalLen);

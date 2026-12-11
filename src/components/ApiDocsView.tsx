@@ -18,18 +18,20 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type { AuthUser } from '../types/barcode';
+import type { AuthUser, PublicSiteConfig } from '../types/barcode';
 import { useApiKeys } from '../hooks/useApiKeys';
 
 interface ApiDocsViewProps {
   user: AuthUser | null;
   canonicalOrigin?: string;
+  siteConfig?: PublicSiteConfig;
   onOpenAccountModal: () => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
 type PlaygroundKind = 'qr' | 'barcode';
-type TutorialTab = 'excel' | 'sheets' | 'html' | 'javascript' | 'curl';
+type TutorialTab = 'sheets' | 'excel' | 'html' | 'javascript' | 'curl';
+type SheetSeparator = ';' | ',';
 
 const BARCODE_1D_TYPES: { id: string; label: string; sample: string; note: string }[] = [
   { id: 'CODE128', label: 'CODE128', sample: 'GK-2026-001', note: 'Huruf, angka & simbol (serbaguna)' },
@@ -64,10 +66,29 @@ function formatDateTimeShort(iso: string | null): string {
 export function ApiDocsView({
   user,
   canonicalOrigin,
+  siteConfig,
   onOpenAccountModal,
   onNotify,
 }: ApiDocsViewProps) {
   const { keys, limits, loading: loadingKeys, refreshKeys, createKey, revokeKey } = useApiKeys(user);
+
+  const isPremiumAccount = Boolean(user && (user.isPremiumActive || user.role === 'admin'));
+  const apiEnabled = siteConfig ? siteConfig.apiEnabled : limits.apiEnabled;
+  const apiPublicEnabled = siteConfig ? siteConfig.apiPublicEnabled : limits.apiPublicEnabled;
+  const apiAllowKeyCreation = siteConfig
+    ? siteConfig.apiAllowKeyCreation
+    : limits.apiAllowKeyCreation;
+  const publicPerMin = siteConfig ? siteConfig.apiPublicLimitPerMin : limits.publicPerMin;
+  const userPerMin = siteConfig ? siteConfig.apiUserLimitPerMin : limits.userPerMin;
+  const premiumPerMin = siteConfig ? siteConfig.apiPremiumLimitPerMin : limits.premiumPerMin;
+  const maxKeysUser = siteConfig ? siteConfig.apiMaxKeysPerUser : 5;
+  const maxKeysPremium = siteConfig ? siteConfig.apiMaxKeysPerPremium : 15;
+  const currentMaxActiveKeys = user
+    ? isPremiumAccount
+      ? maxKeysPremium
+      : maxKeysUser
+    : maxKeysUser;
+  const currentTierPerMin = isPremiumAccount ? premiumPerMin : userPerMin;
 
   const apiOrigin = useMemo(() => {
     const cleanCanonical = (canonicalOrigin || '').trim().replace(/\/+$/, '');
@@ -119,8 +140,9 @@ export function ApiDocsView({
     limit: string | null;
   } | null>(null);
 
-  // Tutorial tab & copy feedback
-  const [tutorialTab, setTutorialTab] = useState<TutorialTab>('excel');
+  // Tutorial tab, locale separator & copy feedback
+  const [tutorialTab, setTutorialTab] = useState<TutorialTab>('sheets');
+  const [sheetSep, setSheetSep] = useState<SheetSeparator>(';');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const handleSwitchKind = (next: PlaygroundKind) => {
@@ -290,12 +312,18 @@ export function ApiDocsView({
   const safeQrSample = encodeURIComponent('https://gariskode.my.id');
 
   const snippets = useMemo(() => {
-    const excelQrPublic = `=IMAGE("${apiOrigin}/api/qr?format=png&size=300&data=" & ENCODEURL(A2))`;
-    const excelQrKeyed = `=IMAGE("${apiOrigin}/api/qr?format=png&size=300&key=${sampleKeyPlaceholder}&data=" & ENCODEURL(A2))`;
-    const excelBarcode = `=IMAGE("${apiOrigin}/api/barcode?type=CODE128&format=png&height=90&data=" & ENCODEURL(A2))`;
+    const sep = sheetSep;
+    const keyQueryPart = !apiPublicEnabled || freshSecretKey ? `&key=${sampleKeyPlaceholder}` : '';
 
-    const sheetsQr = `=IMAGE("${apiOrigin}/api/qr?format=png&size=300&data=" & ENCODEURL(A2), 1)`;
-    const sheetsBarcode = `=IMAGE("${apiOrigin}/api/barcode?type=EAN13&format=png&height=90&data=" & ENCODEURL(A2), 1)`;
+    // Universal 1-argument =IMAGE(...) formulas work in BOTH Indonesian (;) and English (,) locales!
+    const sheetsQrSimple = `=IMAGE("${apiOrigin}/api/qr.png?size=300${keyQueryPart}&data=" & ENCODEURL(A2))`;
+    const sheetsQrSafe = `=IF(A2=""${sep} ""${sep} IMAGE("${apiOrigin}/api/qr.png?size=300${keyQueryPart}&data=" & ENCODEURL(A2)))`;
+    const sheetsBarcodeCode128 = `=IMAGE("${apiOrigin}/api/barcode.png?type=CODE128&height=90${keyQueryPart}&data=" & ENCODEURL(A2))`;
+    const sheetsBarcodeEan13 = `=IF(A2=""${sep} ""${sep} IMAGE("${apiOrigin}/api/barcode.png?type=EAN13&height=90${keyQueryPart}&data=" & ENCODEURL(A2)))`;
+
+    const excelQrPublic = `=IMAGE("${apiOrigin}/api/qr.png?size=300&data=" & ENCODEURL(A2))`;
+    const excelQrKeyed = `=IMAGE("${apiOrigin}/api/qr.png?size=300&key=${sampleKeyPlaceholder}&data=" & ENCODEURL(A2))`;
+    const excelBarcode = `=IMAGE("${apiOrigin}/api/barcode.png?type=CODE128&height=90&data=" & ENCODEURL(A2))`;
 
     const htmlCode = `<!-- 1. QR Code Publik (PNG atau SVG) -->
 <img
@@ -370,13 +398,15 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
       excelQrPublic,
       excelQrKeyed,
       excelBarcode,
-      sheetsQr,
-      sheetsBarcode,
+      sheetsQrSimple,
+      sheetsQrSafe,
+      sheetsBarcodeCode128,
+      sheetsBarcodeEan13,
       htmlCode,
       jsCode,
       curlCode,
     };
-  }, [apiOrigin, safeQrSample, sampleKeyPlaceholder]);
+  }, [apiOrigin, apiPublicEnabled, freshSecretKey, safeQrSample, sampleKeyPlaceholder, sheetSep]);
 
   const totalUserRequests = keys.reduce((sum, item) => sum + item.requestCount, 0);
 
@@ -424,6 +454,42 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           </div>
         </div>
 
+        {/* Admin API Status Alerts */}
+        {!apiEnabled && (
+          <div
+            role="alert"
+            className="mt-4 rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-3 flex items-start gap-2.5 text-xs text-red-500"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <div className="font-bold">Layanan API Sedang Dinonaktifkan oleh Administrator</div>
+              <p className="mt-0.5 opacity-90">
+                Endpoint <code className="font-mono">/api/qr</code>,{' '}
+                <code className="font-mono">/api/barcode</code>, dan pembuatan API Key baru
+                sementara ditutup. Hubungi admin atau aktifkan kembali di Panel Admin &gt; Pengaturan API.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {apiEnabled && !apiPublicEnabled && (
+          <div
+            role="status"
+            className="mt-4 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex items-start gap-2.5 text-xs text-amber-600 dark:text-amber-400"
+          >
+            <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <div className="font-bold">Mode API Publik Dinonaktifkan — Wajib Menggunakan API Key</div>
+              <p className="mt-0.5 opacity-90">
+                Administrator mewajibkan API Key pribadi untuk mengakses endpoint API. Masuk akun dan
+                buat API Key di bawah, lalu sertakan lewat parameter{' '}
+                <code className="font-mono">&amp;key=...</code> atau header{' '}
+                <code className="font-mono">X-API-Key</code>.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Tier Comparison Strip */}
         <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-3">
           <div className="ui-well rounded-xl p-3.5 space-y-1">
@@ -433,11 +499,13 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 Publik (Tanpa Kunci)
               </span>
               <span className="font-mono text-[11px] font-semibold text-[var(--accent-readable)]">
-                {limits.publicPerMin} req/mnt
+                {apiEnabled && apiPublicEnabled ? `${publicPerMin} req/mnt` : 'Nonaktif'}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              Langsung pakai di Excel, Sheets, atau HTML tanpa daftar. QR maks 1000px · Barcode maks 240px.
+              {apiEnabled && apiPublicEnabled
+                ? 'Langsung pakai di Google Sheets, Excel, atau HTML tanpa daftar. QR maks 1000px · Barcode maks 240px.'
+                : 'Saat ini mode publik dinonaktifkan oleh admin. Gunakan API Key akun Anda.'}
             </p>
           </div>
 
@@ -448,11 +516,11 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 API Key Pengguna (Gratis)
               </span>
               <span className="font-mono text-[11px] font-semibold text-[var(--accent-readable)]">
-                {limits.userPerMin} req/mnt
+                {apiEnabled ? `${userPerMin} req/mnt` : 'Nonaktif'}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              Masuk akun untuk membuat hingga {limits.maxActiveKeys} kunci pribadi + statistik hit. QR maks 1500px · Barcode maks 320px.
+              Buat hingga {maxKeysUser} kunci pribadi + statistik hit. QR maks 1500px · Barcode maks 320px.
             </p>
           </div>
 
@@ -463,11 +531,11 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 API Key Premium
               </span>
               <span className="font-mono text-[11px] font-semibold text-[var(--accent-readable)]">
-                {limits.premiumPerMin} req/mnt
+                {apiEnabled ? `${premiumPerMin} req/mnt` : 'Nonaktif'}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-              Untuk produksi &amp; volume besar. Resolusi tinggi hingga QR 2048px &amp; Barcode 400px.
+              Hingga {maxKeysPremium} kunci aktif &amp; resolusi tinggi sampai QR 2048px · Barcode 400px.
             </p>
           </div>
         </div>
@@ -896,9 +964,9 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                   Masuk Akun untuk Membuat API Key Pribadi
                 </div>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed max-w-xl">
-                  Tanpa akun, Anda tetap bisa langsung memakai API publik ({limits.publicPerMin}{' '}
-                  req/menit). Masuk akun gratis untuk membuat API Key pribadi ({limits.userPerMin}{' '}
-                  req/menit, atau {limits.premiumPerMin} req/menit untuk Premium) dengan pelacakan
+                  Tanpa akun, Anda tetap bisa langsung memakai API publik ({publicPerMin}{' '}
+                  req/menit). Masuk akun gratis untuk membuat hingga {maxKeysUser} API Key pribadi ({userPerMin}{' '}
+                  req/menit, atau {premiumPerMin} req/menit untuk Premium) dengan pelacakan
                   penggunaan.
                 </p>
               </div>
@@ -913,6 +981,16 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           </div>
         ) : (
           <div className="space-y-4">
+            {(!apiEnabled || !apiAllowKeyCreation || currentMaxActiveKeys <= 0) && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-600 dark:text-amber-400">
+                {!apiEnabled
+                  ? 'Layanan API sedang dinonaktifkan sementara oleh admin.'
+                  : !apiAllowKeyCreation
+                    ? 'Pembuatan API Key baru sedang ditutup sementara oleh admin.'
+                    : 'Batas pembuatan API Key untuk paket akun Anda saat ini adalah 0. Hubungi admin atau upgrade ke Premium.'}
+              </div>
+            )}
+
             {/* Create new key form */}
             <form onSubmit={handleCreateKey} className="flex flex-col sm:flex-row gap-2.5">
               <input
@@ -920,19 +998,26 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
                 maxLength={60}
+                disabled={!apiEnabled || !apiAllowKeyCreation || currentMaxActiveKeys <= 0}
                 placeholder="Nama kunci, mis. Spreadsheet Gudang atau Website Toko"
                 className="flex-1 h-10 px-3.5 rounded-xl text-sm ui-input"
               />
               <button
                 type="submit"
-                disabled={creatingKey || keys.length >= limits.maxActiveKeys}
+                disabled={
+                  creatingKey ||
+                  !apiEnabled ||
+                  !apiAllowKeyCreation ||
+                  currentMaxActiveKeys <= 0 ||
+                  keys.length >= currentMaxActiveKeys
+                }
                 className="btn btn-sm h-10 min-h-0 px-4 rounded-xl ui-btn ui-btn-primary shrink-0"
               >
                 <Plus className="w-4 h-4" aria-hidden="true" />
                 <span>
                   {creatingKey
                     ? 'Membuat...'
-                    : `Buat API Key (${keys.length}/${limits.maxActiveKeys})`}
+                    : `Buat API Key (${keys.length}/${currentMaxActiveKeys})`}
                 </span>
               </button>
             </form>
@@ -981,7 +1066,7 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               <div className="ui-well rounded-xl p-5 text-center text-xs text-[var(--text-muted)]">
                 Belum ada API Key aktif. Buat kunci pertama Anda di atas untuk kuota hingga{' '}
                 <strong className="text-[var(--text-primary)]">
-                  {limits.currentTierPerMin} req/menit
+                  {currentTierPerMin} req/menit
                 </strong>
                 .
               </div>
@@ -1066,8 +1151,8 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           <div className="flex flex-wrap gap-1 p-1 rounded-xl ui-well">
             {(
               [
-                { id: 'excel', label: 'Excel', Icon: FileSpreadsheet },
                 { id: 'sheets', label: 'Google Sheets', Icon: FileSpreadsheet },
+                { id: 'excel', label: 'Excel', Icon: FileSpreadsheet },
                 { id: 'html', label: 'HTML', Icon: Globe },
                 { id: 'javascript', label: 'JavaScript', Icon: Code2 },
                 { id: 'curl', label: 'cURL', Icon: Terminal },
@@ -1104,8 +1189,8 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 </li>
                 <li>
                   Tempel rumus <code className="font-mono font-semibold">=IMAGE(...)</code> di sel{' '}
-                  <code className="font-mono font-semibold">B2</code> — pastikan memakai{' '}
-                  <code className="font-mono">format=png</code> (Excel tidak mendukung SVG di rumus IMAGE).
+                  <code className="font-mono font-semibold">B2</code> — endpoint{' '}
+                  <code className="font-mono">.png</code> mengirim gambar PNG Truecolor 24-bit standar yang didukung penuh Excel.
                 </li>
                 <li>
                   Tarik rumus ke bawah untuk membuat ratusan QR Code / Barcode otomatis dari daftar baris Anda.
@@ -1128,7 +1213,7 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               }
             />
             <CodeSnippetCard
-              title="3. Rumus Excel — Barcode 1D (CODE128 / EAN13)"
+              title="3. Rumus Excel — Barcode 1D Serbaguna (CODE128)"
               code={snippets.excelBarcode}
               copied={copiedId === 'excel-1d'}
               onCopy={() => void copyText('excel-1d', snippets.excelBarcode, 'Rumus Excel Barcode')}
@@ -1138,38 +1223,97 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
 
         {tutorialTab === 'sheets' && (
           <div className="space-y-4">
-            <div className="ui-well rounded-xl p-4 space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">
-              <div className="font-bold text-[var(--text-primary)]">
-                Langkah Menggunakan di Google Sheets:
+            <div className="ui-well rounded-xl p-4 space-y-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[var(--text-primary)]">
+                  Langkah Menggunakan di Google Sheets (Bahasa Indonesia &amp; Inggris):
+                </div>
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[var(--input-bg)] border ui-divider">
+                  <span className="text-[11px] text-[var(--text-muted)] px-2">Pemisah IF:</span>
+                  <button
+                    type="button"
+                    onClick={() => setSheetSep(';')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                      sheetSep === ';'
+                        ? 'ui-mode-active'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Indonesia (;)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSheetSep(',')}
+                    className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                      sheetSep === ','
+                        ? 'ui-mode-active'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    Inggris (,)
+                  </button>
+                </div>
               </div>
               <ol className="list-decimal list-inside space-y-1">
                 <li>
-                  Masukkan data (tautan atau nomor produk) pada kolom{' '}
+                  Masukkan data (URL, teks, atau nomor produk) pada kolom{' '}
                   <code className="font-mono font-semibold">A</code> mulai baris 2.
                 </li>
                 <li>
-                  Tempel rumus <code className="font-mono font-semibold">=IMAGE(..., 1)</code> pada
-                  kolom <code className="font-mono font-semibold">B2</code>. Angka{' '}
-                  <code className="font-mono">1</code> membuat gambar otomatis menyesuaikan tinggi sel.
+                  Tempel rumus <code className="font-mono font-semibold">=IMAGE(...)</code> di sel{' '}
+                  <code className="font-mono font-semibold">B2</code>. Rumus #1 dan #3 memakai 1 argumen
+                  tanpa koma/titik koma, sehingga langsung jalan di Google Sheets Bahasa Indonesia maupun Inggris tanpa galat{' '}
+                  <code className="font-mono">#ERROR!</code>.
                 </li>
                 <li>
-                  Atur tinggi baris menjadi 90–120 piksel agar QR Code atau Barcode nyaman dipindai langsung dari layar.
+                  Untuk angka atau kode bebas panjangnya (misalnya 9 digit atau huruf), gunakan{' '}
+                  <code className="font-mono font-semibold">type=CODE128</code>. Gunakan{' '}
+                  <code className="font-mono">type=EAN13</code> hanya jika data tepat 12–13 digit valid.
+                </li>
+                <li>
+                  Atur tinggi baris menjadi 90–120 piksel agar QR Code atau Barcode nyaman dipindai.
                 </li>
               </ol>
             </div>
 
             <CodeSnippetCard
-              title="1. Google Sheets — QR Code Otomatis"
-              code={snippets.sheetsQr}
-              copied={copiedId === 'sheets-qr'}
-              onCopy={() => void copyText('sheets-qr', snippets.sheetsQr, 'Rumus Google Sheets QR')}
+              title="1. Google Sheets — QR Code Simpel (Anti-Error Indonesia & Inggris)"
+              code={snippets.sheetsQrSimple}
+              copied={copiedId === 'sheets-qr-simple'}
+              onCopy={() =>
+                void copyText('sheets-qr-simple', snippets.sheetsQrSimple, 'Rumus Google Sheets QR')
+              }
             />
             <CodeSnippetCard
-              title="2. Google Sheets — Barcode 1D (EAN13)"
-              code={snippets.sheetsBarcode}
-              copied={copiedId === 'sheets-1d'}
+              title={`2. Google Sheets — QR Code + Cek Sel Kosong (Pemisah "${sheetSep}")`}
+              code={snippets.sheetsQrSafe}
+              copied={copiedId === 'sheets-qr-safe'}
               onCopy={() =>
-                void copyText('sheets-1d', snippets.sheetsBarcode, 'Rumus Google Sheets Barcode')
+                void copyText('sheets-qr-safe', snippets.sheetsQrSafe, 'Rumus Google Sheets QR Aman')
+              }
+            />
+            <CodeSnippetCard
+              title="3. Google Sheets — Barcode 1D Serbaguna CODE128 (Semua Angka/Teks)"
+              code={snippets.sheetsBarcodeCode128}
+              copied={copiedId === 'sheets-1d-c128'}
+              onCopy={() =>
+                void copyText(
+                  'sheets-1d-c128',
+                  snippets.sheetsBarcodeCode128,
+                  'Rumus Google Sheets Barcode CODE128'
+                )
+              }
+            />
+            <CodeSnippetCard
+              title={`4. Google Sheets — Barcode 1D Retail EAN13 (Khusus 12–13 Digit · Pemisah "${sheetSep}")`}
+              code={snippets.sheetsBarcodeEan13}
+              copied={copiedId === 'sheets-1d-ean13'}
+              onCopy={() =>
+                void copyText(
+                  'sheets-1d-ean13',
+                  snippets.sheetsBarcodeEan13,
+                  'Rumus Google Sheets Barcode EAN13'
+                )
               }
             />
           </div>

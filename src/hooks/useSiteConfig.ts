@@ -23,6 +23,14 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   premiumPackages: cloneDefaultPremiumPackages(),
   paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
   paymentContactUrl: '',
+  apiEnabled: true,
+  apiPublicEnabled: true,
+  apiAllowKeyCreation: true,
+  apiMaxKeysPerUser: 5,
+  apiMaxKeysPerPremium: 15,
+  apiPublicLimitPerMin: 60,
+  apiUserLimitPerMin: 300,
+  apiPremiumLimitPerMin: 1000,
 };
 
 export function useSiteConfig() {

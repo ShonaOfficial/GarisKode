@@ -37,6 +37,14 @@ export interface SiteSettingsRecord {
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
+  apiEnabled: boolean;
+  apiPublicEnabled: boolean;
+  apiAllowKeyCreation: boolean;
+  apiMaxKeysPerUser: number;
+  apiMaxKeysPerPremium: number;
+  apiPublicLimitPerMin: number;
+  apiUserLimitPerMin: number;
+  apiPremiumLimitPerMin: number;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -56,6 +64,14 @@ export interface PublicSiteConfig {
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
+  apiEnabled: boolean;
+  apiPublicEnabled: boolean;
+  apiAllowKeyCreation: boolean;
+  apiMaxKeysPerUser: number;
+  apiMaxKeysPerPremium: number;
+  apiPublicLimitPerMin: number;
+  apiUserLimitPerMin: number;
+  apiPremiumLimitPerMin: number;
 }
 
 export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
@@ -81,6 +97,14 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
   premiumPackages: cloneDefaultPremiumPackages(),
   paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
   paymentContactUrl: '',
+  apiEnabled: true,
+  apiPublicEnabled: true,
+  apiAllowKeyCreation: true,
+  apiMaxKeysPerUser: 5,
+  apiMaxKeysPerPremium: 15,
+  apiPublicLimitPerMin: 60,
+  apiUserLimitPerMin: 300,
+  apiPremiumLimitPerMin: 1000,
   updatedAt: new Date(0).toISOString(),
   updatedBy: null,
 };
@@ -236,6 +260,65 @@ export function validateAndNormalizeSiteSettings(
     normalizePlainTextBlock(str('paymentContactNote'), 320) || DEFAULT_PAYMENT_CONTACT_NOTE;
   const paymentContactUrl = sanitizePaymentContactUrl(str('paymentContactUrl'));
 
+  const clampSettingInt = (
+    raw: unknown,
+    fallback: number,
+    min: number,
+    max: number
+  ): number => {
+    const num =
+      typeof raw === 'number'
+        ? raw
+        : typeof raw === 'string' && raw.trim() !== ''
+          ? Number.parseInt(raw, 10)
+          : Number.NaN;
+    if (!Number.isFinite(num)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(num)));
+  };
+
+  const boolWithDefault = (raw: unknown, fallback: boolean): boolean =>
+    typeof raw === 'boolean' ? raw : fallback;
+
+  const apiEnabled = boolWithDefault(input['apiEnabled'], DEFAULT_SITE_SETTINGS.apiEnabled);
+  const apiPublicEnabled = boolWithDefault(
+    input['apiPublicEnabled'],
+    DEFAULT_SITE_SETTINGS.apiPublicEnabled
+  );
+  const apiAllowKeyCreation = boolWithDefault(
+    input['apiAllowKeyCreation'],
+    DEFAULT_SITE_SETTINGS.apiAllowKeyCreation
+  );
+  const apiMaxKeysPerUser = clampSettingInt(
+    input['apiMaxKeysPerUser'],
+    DEFAULT_SITE_SETTINGS.apiMaxKeysPerUser,
+    0,
+    50
+  );
+  const apiMaxKeysPerPremium = clampSettingInt(
+    input['apiMaxKeysPerPremium'],
+    DEFAULT_SITE_SETTINGS.apiMaxKeysPerPremium,
+    1,
+    100
+  );
+  const apiPublicLimitPerMin = clampSettingInt(
+    input['apiPublicLimitPerMin'],
+    DEFAULT_SITE_SETTINGS.apiPublicLimitPerMin,
+    1,
+    10000
+  );
+  const apiUserLimitPerMin = clampSettingInt(
+    input['apiUserLimitPerMin'],
+    DEFAULT_SITE_SETTINGS.apiUserLimitPerMin,
+    1,
+    20000
+  );
+  const apiPremiumLimitPerMin = clampSettingInt(
+    input['apiPremiumLimitPerMin'],
+    DEFAULT_SITE_SETTINGS.apiPremiumLimitPerMin,
+    1,
+    100000
+  );
+
   return {
     siteTitle,
     siteDescription,
@@ -258,6 +341,14 @@ export function validateAndNormalizeSiteSettings(
     premiumPackages,
     paymentContactNote,
     paymentContactUrl,
+    apiEnabled,
+    apiPublicEnabled,
+    apiAllowKeyCreation,
+    apiMaxKeysPerUser,
+    apiMaxKeysPerPremium,
+    apiPublicLimitPerMin,
+    apiUserLimitPerMin,
+    apiPremiumLimitPerMin,
     updatedAt: new Date().toISOString(),
     updatedBy,
   };
@@ -283,6 +374,38 @@ export function toPublicSiteConfig(settings: SiteSettingsRecord): PublicSiteConf
     premiumPackages,
     paymentContactNote: settings.paymentContactNote || DEFAULT_PAYMENT_CONTACT_NOTE,
     paymentContactUrl: settings.paymentContactUrl || '',
+    apiEnabled:
+      typeof settings.apiEnabled === 'boolean'
+        ? settings.apiEnabled
+        : DEFAULT_SITE_SETTINGS.apiEnabled,
+    apiPublicEnabled:
+      typeof settings.apiPublicEnabled === 'boolean'
+        ? settings.apiPublicEnabled
+        : DEFAULT_SITE_SETTINGS.apiPublicEnabled,
+    apiAllowKeyCreation:
+      typeof settings.apiAllowKeyCreation === 'boolean'
+        ? settings.apiAllowKeyCreation
+        : DEFAULT_SITE_SETTINGS.apiAllowKeyCreation,
+    apiMaxKeysPerUser:
+      typeof settings.apiMaxKeysPerUser === 'number'
+        ? settings.apiMaxKeysPerUser
+        : DEFAULT_SITE_SETTINGS.apiMaxKeysPerUser,
+    apiMaxKeysPerPremium:
+      typeof settings.apiMaxKeysPerPremium === 'number'
+        ? settings.apiMaxKeysPerPremium
+        : DEFAULT_SITE_SETTINGS.apiMaxKeysPerPremium,
+    apiPublicLimitPerMin:
+      typeof settings.apiPublicLimitPerMin === 'number'
+        ? settings.apiPublicLimitPerMin
+        : DEFAULT_SITE_SETTINGS.apiPublicLimitPerMin,
+    apiUserLimitPerMin:
+      typeof settings.apiUserLimitPerMin === 'number'
+        ? settings.apiUserLimitPerMin
+        : DEFAULT_SITE_SETTINGS.apiUserLimitPerMin,
+    apiPremiumLimitPerMin:
+      typeof settings.apiPremiumLimitPerMin === 'number'
+        ? settings.apiPremiumLimitPerMin
+        : DEFAULT_SITE_SETTINGS.apiPremiumLimitPerMin,
   };
 }
 
@@ -411,7 +534,7 @@ export function buildRobotsTxtOutput(settings: SiteSettingsRecord, fallbackOrigi
   if (settings.robotsMeta.startsWith('noindex')) {
     return `User-agent: *\nDisallow: /\n`;
   }
-  return `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\n\nSitemap: ${origin}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nAllow: /api/qr\nAllow: /api/barcode\nDisallow: /api/\nDisallow: /auth/\n\nSitemap: ${origin}/sitemap.xml\n`;
 }
 
 export function buildSitemapXmlOutput(settings: SiteSettingsRecord, fallbackOrigin: string): string {

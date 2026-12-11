@@ -95,7 +95,32 @@ export interface BarcodeConfig {
   productMeta: string;
 }
 
-export type DynamicQrContentType = 'url' | 'pdf';
+export type DynamicQrContentType = 'url' | 'pdf' | 'bio';
+export type DynamicBioTemplate = 'bio' | 'menu' | 'vcard' | 'store';
+export type DynamicUnavailableReason = 'paused' | 'expired' | 'limit_reached' | null;
+
+export interface DynamicBioItem {
+  id: string;
+  label: string;
+  url?: string;
+  price?: string;
+  description?: string;
+  category?: string;
+}
+
+export interface DynamicBioPageData {
+  template: DynamicBioTemplate;
+  displayName: string;
+  subtitle: string;
+  bio: string;
+  accentColor: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  address: string;
+  website: string;
+  items: DynamicBioItem[];
+}
 
 export interface UploadedPdfFile {
   id: string;
@@ -121,6 +146,10 @@ export interface DynamicQrLink {
   pdfFileId: string | null;
   pdfFileName: string | null;
   pdfFileSize: number | null;
+  bioPage: DynamicBioPageData | null;
+  hasPassword: boolean;
+  expiresAt: string | null;
+  maxScans: number | null;
   note: string;
   active: boolean;
   scanCount: number;
@@ -139,10 +168,49 @@ export interface PublicDynamicQrResolution {
   pdfFileId: string | null;
   pdfFileName: string | null;
   pdfFileSize: number | null;
+  bioPage: DynamicBioPageData | null;
   note: string;
   active: boolean;
+  locked: boolean;
+  unavailableReason: DynamicUnavailableReason;
+  expiresAt: string | null;
+  maxScans: number | null;
   isOwner: boolean;
   stats?: DynamicQrCreatorStats;
+}
+
+export interface DynamicAnalyticsBreakdownItem {
+  name: string;
+  count: number;
+  percent: number;
+}
+
+export interface DynamicAnalyticsDailyPoint {
+  date: string;
+  scans: number;
+  views: number;
+}
+
+export interface DynamicQrAnalyticsReport {
+  linkId: string;
+  slug: string;
+  title: string;
+  days: number;
+  totalScans: number;
+  totalViews: number;
+  periodScans: number;
+  periodViews: number;
+  daily: DynamicAnalyticsDailyPoint[];
+  devices: DynamicAnalyticsBreakdownItem[];
+  os: DynamicAnalyticsBreakdownItem[];
+  browsers: DynamicAnalyticsBreakdownItem[];
+  recentEvents: Array<{
+    eventType: 'scan' | 'view';
+    deviceType: 'mobile' | 'tablet' | 'desktop';
+    os: string;
+    browser: string;
+    createdAt: string;
+  }>;
 }
 
 export interface SavedBarcodeItem {
@@ -264,6 +332,14 @@ export interface SiteSettings {
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
+  apiEnabled: boolean;
+  apiPublicEnabled: boolean;
+  apiAllowKeyCreation: boolean;
+  apiMaxKeysPerUser: number;
+  apiMaxKeysPerPremium: number;
+  apiPublicLimitPerMin: number;
+  apiUserLimitPerMin: number;
+  apiPremiumLimitPerMin: number;
   updatedAt: string;
   updatedBy: string | null;
 }
@@ -283,6 +359,14 @@ export interface PublicSiteConfig {
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
+  apiEnabled: boolean;
+  apiPublicEnabled: boolean;
+  apiAllowKeyCreation: boolean;
+  apiMaxKeysPerUser: number;
+  apiMaxKeysPerPremium: number;
+  apiPublicLimitPerMin: number;
+  apiUserLimitPerMin: number;
+  apiPremiumLimitPerMin: number;
 }
 
 export interface AppNotification {

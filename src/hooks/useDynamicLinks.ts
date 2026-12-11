@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   AuthUser,
+  DynamicBioPageData,
+  DynamicQrAnalyticsReport,
   DynamicQrContentType,
   DynamicQrCreatorStats,
   DynamicQrLink,
@@ -35,6 +37,11 @@ export interface UpsertDynamicLinkPayload {
   pdfFileId?: string | null;
   pdfFileName?: string | null;
   pdfFileSize?: number | null;
+  bioPage?: DynamicBioPageData | null;
+  password?: string;
+  clearPassword?: boolean;
+  expiresAt?: string | null;
+  maxScans?: number | null;
   note?: string;
   active?: boolean;
 }
@@ -165,6 +172,24 @@ export function useDynamicLinks(
     []
   );
 
+  const unlockPublicLink = useCallback(
+    async (slug: string, password: string): Promise<PublicDynamicQrResolution> => {
+      const clean = sanitizeSlug(slug);
+      const res = await fetch(`/api/dynamic-links/public/${encodeURIComponent(clean)}/unlock`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = await parseApiJson<{ link?: PublicDynamicQrResolution; error?: string }>(res);
+      if (!res.ok || !data.link) {
+        throw new Error(data.error || 'PIN / kata sandi salah.');
+      }
+      return data.link;
+    },
+    []
+  );
+
   const trackPublicEvent = useCallback(
     async (
       slug: string,
@@ -210,6 +235,21 @@ export function useDynamicLinks(
     []
   );
 
+  const fetchLinkAnalytics = useCallback(
+    async (linkId: string, days: 7 | 30 = 30): Promise<DynamicQrAnalyticsReport> => {
+      const res = await fetch(
+        `/api/dynamic-links/${encodeURIComponent(linkId)}/analytics?days=${days}`,
+        { credentials: 'include' }
+      );
+      const data = await parseApiJson<{ report?: DynamicQrAnalyticsReport; error?: string }>(res);
+      if (!res.ok || !data.report) {
+        throw new Error(data.error || 'Gagal memuat laporan analitik QR Dinamis.');
+      }
+      return data.report;
+    },
+    []
+  );
+
   return {
     links,
     loading,
@@ -219,6 +259,8 @@ export function useDynamicLinks(
     toggleActive,
     removeLink,
     resolvePublicLink,
+    unlockPublicLink,
     trackPublicEvent,
+    fetchLinkAnalytics,
   };
 }

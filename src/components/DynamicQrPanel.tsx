@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   Check,
+  ChevronDown,
+  Clock,
   ExternalLink,
   Eye,
   FileText,
+  KeyRound,
   Link2,
   Loader2,
   Lock,
@@ -14,7 +17,9 @@ import {
   Plus,
   RefreshCw,
   ScanLine,
+  Shield,
   Shuffle,
+  Sparkles,
   Trash2,
   UploadCloud,
 } from 'lucide-react';
@@ -23,12 +28,20 @@ import {
   sanitizeSlug,
   type UpsertDynamicLinkPayload,
 } from '../hooks/useDynamicLinks';
-import type { DynamicQrContentType, DynamicQrLink } from '../types/barcode';
+import type {
+  DynamicBioItem,
+  DynamicBioPageData,
+  DynamicBioTemplate,
+  DynamicQrAnalyticsReport,
+  DynamicQrContentType,
+  DynamicQrLink,
+} from '../types/barcode';
 import {
   formatPdfFileSize,
   isSafeHttpOrPdfUrl,
   uploadPdfFile,
 } from '../utils/pdfUploadClient';
+import { DynamicAnalyticsModal } from './DynamicAnalyticsModal';
 
 interface DynamicQrPanelProps {
   slug: string;
@@ -43,9 +56,77 @@ interface DynamicQrPanelProps {
   onSaveLink: (payload: UpsertDynamicLinkPayload) => Promise<DynamicQrLink>;
   onToggleActive: (slug: string) => Promise<DynamicQrLink>;
   onRemoveLink: (id: string) => Promise<void>;
+  onFetchAnalytics: (linkId: string, days: 7 | 30) => Promise<DynamicQrAnalyticsReport>;
   onTestDynamicScan: (slug: string) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
+
+const DEFAULT_BIO_TEMPLATES: Record<DynamicBioTemplate, DynamicBioPageData> = {
+  bio: {
+    template: 'bio',
+    displayName: 'Studio GarisKode',
+    subtitle: 'Kreator Digital & Brand',
+    bio: 'Temukan katalog terbaru, media sosial, dan kontak cepat kami di satu halaman.',
+    accentColor: '#7C3AED',
+    phone: '',
+    whatsapp: '6281234567890',
+    email: 'halo@gariskode.my.id',
+    address: '',
+    website: 'https://gariskode.my.id',
+    items: [
+      { id: 'bio_1', label: 'Website Resmi', url: 'https://gariskode.my.id', description: 'Kunjungi halaman utama kami' },
+      { id: 'bio_2', label: 'Instagram', url: 'https://instagram.com', description: 'Update promo & portofolio harian' },
+    ],
+  },
+  menu: {
+    template: 'menu',
+    displayName: 'Kedai Kopi Nusantara',
+    subtitle: 'Buka Setiap Hari · 08.00 - 22.00',
+    bio: 'Kopi arabika pilihan sangrai segar dan camilan hangat.',
+    accentColor: '#B45309',
+    phone: '',
+    whatsapp: '6281234567890',
+    email: '',
+    address: 'Jl. Melati No. 18, Jakarta',
+    website: '',
+    items: [
+      { id: 'menu_1', label: 'Kopi Susu Gula Aren', price: 'Rp 24.000', description: 'Espresso house blend + susu segar + aren organik' },
+      { id: 'menu_2', label: 'Matcha Latte Dingin', price: 'Rp 28.000', description: 'Uji matcha Jepang dengan susu creamy' },
+      { id: 'menu_3', label: 'Croissant Butter', price: 'Rp 22.000', description: 'Dipanggang hangat setiap pagi' },
+    ],
+  },
+  vcard: {
+    template: 'vcard',
+    displayName: 'Raka Pratama',
+    subtitle: 'Product Manager · PT Nusantara Digital',
+    bio: 'Hubungi saya langsung via WhatsApp, email, atau simpan kartu kontak (.vcf).',
+    accentColor: '#2563EB',
+    phone: '+6281234567890',
+    whatsapp: '6281234567890',
+    email: 'raka@perusahaan.id',
+    address: 'SCBD Lot 10, Jakarta Selatan',
+    website: 'https://gariskode.my.id',
+    items: [
+      { id: 'vc_1', label: 'Portofolio & LinkedIn', url: 'https://linkedin.com', description: 'Profil profesional' },
+    ],
+  },
+  store: {
+    template: 'store',
+    displayName: 'Toko Berkah Jaya',
+    subtitle: 'Grosir & Eceran Terpercaya',
+    bio: 'Pesan cepat lewat WhatsApp atau kunjungi etalase marketplace resmi kami.',
+    accentColor: '#059669',
+    phone: '+6281234567890',
+    whatsapp: '6281234567890',
+    email: '',
+    address: 'Ruko Sentra Niaga Blok B4',
+    website: 'https://gariskode.my.id',
+    items: [
+      { id: 'st_1', label: 'Beri Ulasan di Google Maps', url: 'https://maps.google.com', description: 'Terima kasih atas bintang 5 Anda!' },
+      { id: 'st_2', label: 'Katalog Marketplace', url: 'https://gariskode.my.id', description: 'Cek stok & harga promo' },
+    ],
+  },
+};
 
 function formatDateTimeId(iso: string | null | undefined): string {
   if (!iso) return 'Belum ada';
@@ -63,6 +144,14 @@ function formatDateTimeId(iso: string | null | undefined): string {
   }
 }
 
+function isoToLocalDateTimeInput(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function DynamicQrPanel({
   slug,
   baseUrl,
@@ -76,6 +165,7 @@ export function DynamicQrPanel({
   onSaveLink,
   onToggleActive,
   onRemoveLink,
+  onFetchAnalytics,
   onTestDynamicScan,
   onNotify,
 }: DynamicQrPanelProps) {
@@ -100,8 +190,24 @@ export function DynamicQrPanel({
   const [pdfFileSizeDraft, setPdfFileSizeDraft] = useState<number | null>(
     activeRecord?.pdfFileSize ?? null
   );
+  const [bioDraft, setBioDraft] = useState<DynamicBioPageData>(
+    activeRecord?.bioPage ?? DEFAULT_BIO_TEMPLATES.bio
+  );
   const [noteDraft, setNoteDraft] = useState(activeRecord?.note ?? '');
+
+  // Security & Scheduling drafts
+  const [showSecurityBox, setShowSecurityBox] = useState(false);
+  const [pinDraft, setPinDraft] = useState('');
+  const [clearPasswordDraft, setClearPasswordDraft] = useState(false);
+  const [expiresAtDraft, setExpiresAtDraft] = useState(
+    isoToLocalDateTimeInput(activeRecord?.expiresAt)
+  );
+  const [maxScansDraft, setMaxScansDraft] = useState(
+    activeRecord?.maxScans ? String(activeRecord.maxScans) : ''
+  );
+
   const [showDomainInput, setShowDomainInput] = useState(false);
+  const [analyticsModalOpen, setAnalyticsModalOpen] = useState(false);
 
   const [isSaving, setIsSaving] = useState(false);
   const [isToggling, setIsToggling] = useState(false);
@@ -131,7 +237,12 @@ export function DynamicQrPanel({
       setPdfFileIdDraft(activeRecord.pdfFileId);
       setPdfFileNameDraft(activeRecord.pdfFileName);
       setPdfFileSizeDraft(activeRecord.pdfFileSize);
+      setBioDraft(activeRecord.bioPage ?? DEFAULT_BIO_TEMPLATES.bio);
       setNoteDraft(activeRecord.note);
+      setPinDraft('');
+      setClearPasswordDraft(false);
+      setExpiresAtDraft(isoToLocalDateTimeInput(activeRecord.expiresAt));
+      setMaxScansDraft(activeRecord.maxScans ? String(activeRecord.maxScans) : '');
     }
   }, [
     activeRecord?.id,
@@ -142,6 +253,9 @@ export function DynamicQrPanel({
     activeRecord?.pdfFileId,
     activeRecord?.pdfFileName,
     activeRecord?.pdfFileSize,
+    activeRecord?.bioPage,
+    activeRecord?.expiresAt,
+    activeRecord?.maxScans,
     activeRecord?.note,
   ]);
 
@@ -156,12 +270,11 @@ export function DynamicQrPanel({
           </span>
           <div className="space-y-1">
             <h3 className="text-sm font-bold text-[var(--text-primary)]">
-              Masuk Akun untuk QR Dinamis &amp; Statistik Privat
+              Masuk Akun untuk QR Dinamis, Halaman Bio &amp; Analitik
             </h3>
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              QR Dinamis mendukung tautan URL maupun berkas PDF yang bisa diubah kapan saja tanpa
-              cetak ulang QR. Statistik jumlah <strong>Scan</strong> dan <strong>View</strong>{' '}
-              dilacak otomatis dan <strong>hanya terlihat oleh akun Anda sebagai pembuatnya</strong>.
+              QR Dinamis mendukung tautan URL, file PDF, hingga <strong>Halaman Mini Bio / Menu Digital</strong>{' '}
+              dengan kunci PIN, tanggal kadaluarsa, batas scan, serta grafik analitik privat.
             </p>
           </div>
         </div>
@@ -176,6 +289,39 @@ export function DynamicQrPanel({
       </div>
     );
   }
+
+  const updateBioField = <K extends keyof DynamicBioPageData>(
+    key: K,
+    value: DynamicBioPageData[K]
+  ) => {
+    setBioDraft((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const updateBioItem = (idx: number, patch: Partial<DynamicBioItem>) => {
+    setBioDraft((prev) => ({
+      ...prev,
+      items: prev.items.map((item, i) => (i === idx ? { ...item, ...patch } : item)),
+    }));
+  };
+
+  const addBioItem = () => {
+    if (bioDraft.items.length >= 20) {
+      onNotify('Maksimal 20 item per halaman Bio/Menu.', 'error');
+      return;
+    }
+    const newItem: DynamicBioItem =
+      bioDraft.template === 'menu'
+        ? { id: `m_${Date.now()}`, label: '', price: 'Rp ', description: '' }
+        : { id: `l_${Date.now()}`, label: '', url: 'https://', description: '' };
+    setBioDraft((prev) => ({ ...prev, items: [...prev.items, newItem] }));
+  };
+
+  const removeBioItem = (idx: number) => {
+    setBioDraft((prev) => ({
+      ...prev,
+      items: prev.items.filter((_, i) => i !== idx),
+    }));
+  };
 
   const handleUploadDynamicPdf = async (file: File | null | undefined) => {
     if (!file) return;
@@ -217,32 +363,65 @@ export function DynamicQrPanel({
         onNotify('Unggah berkas PDF atau masukkan URL PDF terlebih dahulu.', 'error');
         return;
       }
+    } else if (contentTypeDraft === 'bio') {
+      if (!bioDraft.displayName.trim()) {
+        onNotify('Masukkan Nama / Judul Halaman Bio terlebih dahulu.', 'error');
+        return;
+      }
     } else if (!targetDraft.trim()) {
       onNotify('Masukkan URL tujuan terlebih dahulu.', 'error');
       return;
     }
 
+    if (pinDraft.trim() && (pinDraft.trim().length < 4 || pinDraft.trim().length > 32)) {
+      onNotify('PIN / kata sandi QR minimal 4 karakter (maksimal 32).', 'error');
+      return;
+    }
+
+    const parsedMaxScans = maxScansDraft.trim() ? parseInt(maxScansDraft.trim(), 10) : null;
+    if (maxScansDraft.trim() && (!Number.isFinite(parsedMaxScans) || (parsedMaxScans ?? 0) <= 0)) {
+      onNotify('Batas maksimal scan harus berupa angka positif.', 'error');
+      return;
+    }
+
+    const parsedExpiresIso = expiresAtDraft.trim()
+      ? new Date(expiresAtDraft.trim()).toISOString()
+      : null;
+
     setIsSaving(true);
     try {
       const saved = await onSaveLink({
         slug: cleanSlug,
-        title: titleDraft,
+        title:
+          titleDraft.trim() ||
+          (contentTypeDraft === 'bio' ? bioDraft.displayName : `Tautan ${cleanSlug}`),
         contentType: contentTypeDraft,
         targetUrl:
-          contentTypeDraft === 'pdf' && pdfFileIdDraft
-            ? `/api/pdf-files/${pdfFileIdDraft}`
-            : targetDraft.trim(),
+          contentTypeDraft === 'bio'
+            ? `bio://${cleanSlug}`
+            : contentTypeDraft === 'pdf' && pdfFileIdDraft
+              ? `/api/pdf-files/${pdfFileIdDraft}`
+              : targetDraft.trim(),
         pdfFileId: contentTypeDraft === 'pdf' ? pdfFileIdDraft : null,
         pdfFileName: contentTypeDraft === 'pdf' ? pdfFileNameDraft : null,
         pdfFileSize: contentTypeDraft === 'pdf' ? pdfFileSizeDraft : null,
+        bioPage: contentTypeDraft === 'bio' ? bioDraft : null,
+        password: pinDraft.trim() ? pinDraft.trim() : undefined,
+        clearPassword: clearPasswordDraft,
+        expiresAt: parsedExpiresIso,
+        maxScans: parsedMaxScans,
         note: noteDraft,
         active: activeRecord?.active ?? true,
       });
+      setPinDraft('');
+      setClearPasswordDraft(false);
       onChangeSlug(saved.slug);
       onNotify(
-        saved.contentType === 'pdf'
-          ? 'QR Dinamis PDF disimpan tanpa mengubah pola QR.'
-          : 'Tujuan QR Dinamis disimpan tanpa mengubah pola QR.',
+        saved.contentType === 'bio'
+          ? 'Halaman Mini Bio / Menu Dinamis berhasil disimpan!'
+          : saved.contentType === 'pdf'
+            ? 'QR Dinamis PDF disimpan tanpa mengubah pola QR.'
+            : 'Tujuan QR Dinamis disimpan tanpa mengubah pola QR.',
         'success'
       );
     } catch (err) {
@@ -261,8 +440,13 @@ export function DynamicQrPanel({
     setPdfFileIdDraft(null);
     setPdfFileNameDraft(null);
     setPdfFileSizeDraft(null);
+    setBioDraft(DEFAULT_BIO_TEMPLATES.bio);
+    setPinDraft('');
+    setClearPasswordDraft(false);
+    setExpiresAtDraft('');
+    setMaxScansDraft('');
     setNoteDraft('');
-    onNotify(`Slug baru /${freshSlug} siap diisi URL atau file PDF lalu disimpan.`, 'success');
+    onNotify(`Slug baru /${freshSlug} siap diisi URL, PDF, atau Halaman Bio.`, 'success');
   };
 
   const handleToggleStatus = async () => {
@@ -312,6 +496,11 @@ export function DynamicQrPanel({
         ? targetDraft.trim()
         : null;
 
+  const activeSecurityCount =
+    ((activeRecord?.hasPassword && !clearPasswordDraft) || Boolean(pinDraft.trim()) ? 1 : 0) +
+    (expiresAtDraft.trim() ? 1 : 0) +
+    (maxScansDraft.trim() ? 1 : 0);
+
   return (
     <div className="space-y-3 animate-fade-in">
       {/* Saved Dynamic Links Selector */}
@@ -359,12 +548,18 @@ export function DynamicQrPanel({
                     : 'border-[var(--divider)] bg-[var(--input-bg)] text-[var(--text-secondary)] hover:border-[var(--accent)]'
                 }`}
               >
+                {item.hasPassword && (
+                  <Lock className="w-3 h-3 text-amber-500 shrink-0" aria-hidden="true" />
+                )}
                 {item.contentType === 'pdf' && (
                   <FileText className="w-3.5 h-3.5 text-red-500 shrink-0" aria-hidden="true" />
                 )}
+                {item.contentType === 'bio' && (
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
                 <span className="font-mono">/{item.slug}</span>
                 <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                  · {item.scanCount} scan · {item.viewCount} view
+                  · {item.scanCount} scan
                 </span>
               </button>
             );
@@ -372,7 +567,7 @@ export function DynamicQrPanel({
         </div>
       )}
 
-      {/* Creator-Only Private Scan & View Statistics Card */}
+      {/* Creator-Only Private Scan & View Statistics Card + Deep Analytics Trigger */}
       {activeRecord && (
         <div className="ui-well rounded-2xl p-3.5 space-y-2.5 border border-[var(--accent)]/25">
           <div className="flex items-center justify-between gap-2">
@@ -385,10 +580,14 @@ export function DynamicQrPanel({
                 Statistik Pelacakan
               </span>
             </div>
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--accent-readable)] bg-[var(--accent-soft)] px-2 py-0.5 rounded-md shrink-0">
-              <Lock className="w-2.5 h-2.5" aria-hidden="true" />
-              <span>Hanya Pembuat</span>
-            </span>
+            <button
+              type="button"
+              onClick={() => setAnalyticsModalOpen(true)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-readable)] bg-[var(--accent-soft)] hover:opacity-85 px-2.5 py-1 rounded-lg shrink-0 cursor-pointer"
+            >
+              <BarChart3 className="w-3 h-3" aria-hidden="true" />
+              <span>Grafik &amp; CSV</span>
+            </button>
           </div>
 
           <div className="grid grid-cols-3 gap-2">
@@ -399,6 +598,11 @@ export function DynamicQrPanel({
               </div>
               <p className="mt-0.5 font-mono text-base font-bold text-[var(--text-primary)] tabular-nums">
                 {activeRecord.scanCount.toLocaleString('id-ID')}
+                {activeRecord.maxScans ? (
+                  <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                    /{activeRecord.maxScans}
+                  </span>
+                ) : null}
               </p>
             </div>
 
@@ -490,7 +694,7 @@ export function DynamicQrPanel({
         </div>
       )}
 
-      {/* Destination Type Switcher: URL vs PDF */}
+      {/* 3-Way Destination Type Switcher: URL vs PDF vs Mini Bio / Menu */}
       <div>
         <span className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5">
           Tipe Konten Tujuan
@@ -498,36 +702,48 @@ export function DynamicQrPanel({
         <div
           role="group"
           aria-label="Tipe konten QR Dinamis"
-          className="ui-well grid grid-cols-2 gap-1 p-1 rounded-xl"
+          className="ui-well grid grid-cols-3 gap-1 p-1 rounded-xl"
         >
           <button
             type="button"
             onClick={() => {
               setContentTypeDraft('url');
-              if (targetDraft.startsWith('/api/pdf-files/')) {
+              if (targetDraft.startsWith('/api/pdf-files/') || targetDraft.startsWith('bio://')) {
                 setTargetDraft('https://gariskode.my.id');
               }
             }}
-            className={`min-h-[38px] py-1.5 px-2.5 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+            className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
               contentTypeDraft === 'url'
                 ? 'ui-seg-active'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
             <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Tautan URL</span>
+            <span>URL</span>
           </button>
           <button
             type="button"
             onClick={() => setContentTypeDraft('pdf')}
-            className={`min-h-[38px] py-1.5 px-2.5 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+            className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
               contentTypeDraft === 'pdf'
                 ? 'ui-seg-active'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
             <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>File PDF</span>
+            <span>PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setContentTypeDraft('bio')}
+            className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
+              contentTypeDraft === 'bio'
+                ? 'ui-seg-active'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>Bio / Menu</span>
           </button>
         </div>
       </div>
@@ -546,7 +762,13 @@ export function DynamicQrPanel({
             type="text"
             value={titleDraft}
             onChange={(e) => setTitleDraft(e.target.value)}
-            placeholder={contentTypeDraft === 'pdf' ? 'Katalog Produk 2026' : 'Menu Digital Kedai Kopi'}
+            placeholder={
+              contentTypeDraft === 'pdf'
+                ? 'Katalog Produk 2026'
+                : contentTypeDraft === 'bio'
+                  ? 'Menu Digital Kedai Kopi'
+                  : 'Tautan Promo Resmi'
+            }
             className="w-full min-h-[44px] px-3 py-2 text-base sm:text-sm rounded-xl ui-input"
           />
         </div>
@@ -569,7 +791,7 @@ export function DynamicQrPanel({
               className="w-full min-h-[44px] px-3 py-2 font-mono text-base sm:text-sm rounded-xl ui-input"
             />
           </div>
-        ) : (
+        ) : contentTypeDraft === 'pdf' ? (
           <div className="space-y-2.5">
             <input
               ref={pdfInputRef}
@@ -690,7 +912,355 @@ export function DynamicQrPanel({
               </div>
             )}
           </div>
+        ) : (
+          /* Hosted Mini Bio / Digital Menu / Online vCard Builder */
+          <div className="ui-well rounded-2xl p-3.5 space-y-3 border border-[var(--accent)]/20">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[var(--text-primary)]">
+                Editor Halaman Mini (Tanpa Website Sendiri)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const sample = DEFAULT_BIO_TEMPLATES[bioDraft.template];
+                  setBioDraft({ ...sample, items: sample.items.map((x) => ({ ...x })) });
+                  setTitleDraft(sample.displayName);
+                  onNotify('Contoh template dimuat. Silakan ubah sesuai kebutuhan.', 'success');
+                }}
+                className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+              >
+                Isi Contoh
+              </button>
+            </div>
+
+            {/* Template Selector */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'bio', label: 'Bio & Link' },
+                  { id: 'menu', label: 'Menu Kafe' },
+                  { id: 'vcard', label: 'Kartu Nama' },
+                  { id: 'store', label: 'Toko / Maps' },
+                ] as { id: DynamicBioTemplate; label: string }[]
+              ).map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => updateBioField('template', tpl.id)}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold border cursor-pointer transition-all ${
+                    bioDraft.template === tpl.id
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                      : 'border-[var(--divider)] bg-[var(--panel-bg)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {tpl.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Nama / Judul Halaman *
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.displayName}
+                  onChange={(e) => updateBioField('displayName', e.target.value)}
+                  placeholder="Kedai Kopi Nusantara"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-xl ui-input"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Subjudul / Jabatan / Jam Buka
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.subtitle}
+                  onChange={(e) => updateBioField('subtitle', e.target.value)}
+                  placeholder="Buka 08.00 - 22.00"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-xl ui-input"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Deskripsi Singkat
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.bio}
+                  onChange={(e) => updateBioField('bio', e.target.value)}
+                  placeholder="Deskripsi singkat profil, menu, atau layanan Anda"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-xl ui-input"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Warna Tema
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    aria-label="Warna tema halaman bio"
+                    value={bioDraft.accentColor}
+                    onChange={(e) => updateBioField('accentColor', e.target.value.toUpperCase())}
+                    className="w-9 h-9 rounded-lg border ui-divider cursor-pointer bg-transparent"
+                  />
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {bioDraft.accentColor}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  WhatsApp (angka, cth: 62812...)
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.whatsapp}
+                  onChange={(e) => updateBioField('whatsapp', e.target.value)}
+                  placeholder="6281234567890"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 font-mono text-xs rounded-xl ui-input"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Telepon / Email
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.email}
+                  onChange={(e) => updateBioField('email', e.target.value)}
+                  placeholder="halo@domain.id"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-xl ui-input"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Nomor Telepon (untuk vCard)
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.phone}
+                  onChange={(e) => updateBioField('phone', e.target.value)}
+                  placeholder="+6281234567890"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 font-mono text-xs rounded-xl ui-input"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                  Alamat / Lokasi
+                </label>
+                <input
+                  type="text"
+                  value={bioDraft.address}
+                  onChange={(e) => updateBioField('address', e.target.value)}
+                  placeholder="Jl. Melati No. 18, Jakarta"
+                  className="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-xl ui-input"
+                />
+              </div>
+            </div>
+
+            {/* Items Editor (Menu Items or Links) */}
+            <div className="space-y-2 pt-1 border-t ui-divider">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                  {bioDraft.template === 'menu'
+                    ? `Daftar Menu (${bioDraft.items.length})`
+                    : `Daftar Tautan (${bioDraft.items.length})`}
+                </span>
+                <button
+                  type="button"
+                  onClick={addBioItem}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  <span>{bioDraft.template === 'menu' ? 'Tambah Menu' : 'Tambah Tautan'}</span>
+                </button>
+              </div>
+
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                {bioDraft.items.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl bg-[var(--panel-bg)] border border-[var(--divider)] p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={item.label}
+                        onChange={(e) => updateBioItem(idx, { label: e.target.value })}
+                        placeholder={bioDraft.template === 'menu' ? 'Nama menu...' : 'Judul tombol...'}
+                        className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded-lg ui-input"
+                      />
+                      {bioDraft.template === 'menu' ? (
+                        <input
+                          type="text"
+                          value={item.price || ''}
+                          onChange={(e) => updateBioItem(idx, { price: e.target.value })}
+                          placeholder="Rp 25.000"
+                          className="w-24 px-2 py-1.5 font-mono text-xs rounded-lg ui-input"
+                        />
+                      ) : null}
+                      <button
+                        type="button"
+                        onClick={() => removeBioItem(idx)}
+                        aria-label="Hapus item"
+                        className="p-1.5 text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    {bioDraft.template === 'menu' ? (
+                      <input
+                        type="text"
+                        value={item.description || ''}
+                        onChange={(e) => updateBioItem(idx, { description: e.target.value })}
+                        placeholder="Keterangan singkat menu (opsional)"
+                        className="w-full px-2.5 py-1.5 text-[11px] rounded-lg ui-input"
+                      />
+                    ) : (
+                      <input
+                        type="url"
+                        value={item.url || ''}
+                        onChange={(e) => updateBioItem(idx, { url: e.target.value })}
+                        placeholder="https://instagram.com/tokoanda"
+                        spellCheck={false}
+                        className="w-full px-2.5 py-1.5 font-mono text-[11px] rounded-lg ui-input"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         )}
+
+        {/* Collapsible Security & Scheduling Controls (PIN Lock, Expiration, Max Scans) */}
+        <div className="rounded-xl border border-[var(--divider)] bg-[var(--input-bg)] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowSecurityBox((v) => !v)}
+            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer hover:bg-[var(--accent-soft)]/40 transition-colors"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Shield className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              <span className="truncate">Keamanan &amp; Jadwal (PIN · Kadaluarsa · Batas Scan)</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {activeSecurityCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-readable)] text-[10px] font-bold">
+                  {activeSecurityCount} aktif
+                </span>
+              )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ${
+                  showSecurityBox ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </div>
+          </button>
+
+          {showSecurityBox && (
+            <div className="px-3.5 pb-3.5 pt-2 border-t ui-divider space-y-3 animate-fade-in">
+              {/* PIN / Password Lock */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="dynamic-pin-input"
+                    className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1.5"
+                  >
+                    <KeyRound className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                    <span>Kunci PIN / Kata Sandi (Opsional)</span>
+                  </label>
+                  {activeRecord?.hasPassword && !clearPasswordDraft && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearPasswordDraft(true);
+                        setPinDraft('');
+                      }}
+                      className="text-[11px] font-semibold text-red-500 hover:underline cursor-pointer"
+                    >
+                      Hapus PIN
+                    </button>
+                  )}
+                </div>
+                <input
+                  id="dynamic-pin-input"
+                  type="password"
+                  value={pinDraft}
+                  onChange={(e) => {
+                    setPinDraft(e.target.value);
+                    if (e.target.value) setClearPasswordDraft(false);
+                  }}
+                  placeholder={
+                    activeRecord?.hasPassword && !clearPasswordDraft
+                      ? 'PIN sudah aktif (isi untuk mengganti)'
+                      : 'Minimal 4 karakter, misal: 2026'
+                  }
+                  autoComplete="new-password"
+                  className="w-full min-h-[38px] px-3 py-1.5 font-mono text-xs rounded-xl ui-input"
+                />
+                {clearPasswordDraft && (
+                  <p className="text-[11px] text-amber-500">
+                    PIN akan dihapus saat Anda menekan &quot;Simpan Tujuan&quot;.
+                  </p>
+                )}
+              </div>
+
+              {/* Expiration Date & Max Scans */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="dynamic-expires-at"
+                    className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1 mb-1"
+                  >
+                    <Clock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                    <span>Kadaluarsa Otomatis</span>
+                  </label>
+                  <input
+                    id="dynamic-expires-at"
+                    type="datetime-local"
+                    value={expiresAtDraft}
+                    onChange={(e) => setExpiresAtDraft(e.target.value)}
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs rounded-xl ui-input"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="dynamic-max-scans"
+                    className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1 mb-1"
+                  >
+                    <ScanLine className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                    <span>Batas Maksimal Scan</span>
+                  </label>
+                  <input
+                    id="dynamic-max-scans"
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    value={maxScansDraft}
+                    onChange={(e) => setMaxScansDraft(e.target.value)}
+                    placeholder="Kosongkan = Tanpa batas"
+                    className="w-full min-h-[38px] px-2.5 py-1.5 font-mono text-xs rounded-xl ui-input"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div>
           <label
@@ -771,9 +1341,22 @@ export function DynamicQrPanel({
       </div>
 
       <p className="text-[11px] text-[var(--text-muted)] leading-relaxed px-0.5">
-        Pola QR tetap sama saat URL atau berkas PDF diganti. Statistik Scan &amp; View tersimpan
-        aman di server dan hanya dapat dilihat oleh akun Anda.
+        Pola QR tetap sama saat URL, file PDF, atau Halaman Bio diperbarui. PIN, jadwal kadaluarsa,
+        dan analitik dijaga di server.
       </p>
+
+      {/* Deep Analytics Modal */}
+      {activeRecord && (
+        <DynamicAnalyticsModal
+          open={analyticsModalOpen}
+          linkId={activeRecord.id}
+          slug={activeRecord.slug}
+          title={activeRecord.title}
+          onClose={() => setAnalyticsModalOpen(false)}
+          onFetchAnalytics={onFetchAnalytics}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

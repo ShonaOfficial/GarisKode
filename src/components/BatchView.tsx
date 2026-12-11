@@ -24,8 +24,15 @@ import {
   renderBarcodeToPngBlob,
   triggerDownload,
 } from '../utils/barcodeEngine';
-import { exportStickerSheetPdf } from '../utils/pdfSheetExporter';
+import {
+  LABEL_PRINT_PRESETS,
+  exportStickerSheetPdf,
+  getLabelPrintPreset,
+  printStickerSheetPdf,
+  type LabelPrintPresetId,
+} from '../utils/pdfSheetExporter';
 import { BarcodeSvg } from './BarcodeSvg';
+import { ThemedSelect } from './ThemedSelect';
 import { VCardBatchWorkspace } from './VCardBatchWorkspace';
 
 type BatchMode = 'vcard' | 'general';
@@ -116,6 +123,7 @@ export function BatchView({
     !canBatchVcard && canBatchGeneral ? 'general' : 'vcard'
   );
   const [zipFormat, setZipFormat] = useState<'png' | 'svg'>('png');
+  const [labelPreset, setLabelPreset] = useState<LabelPrintPresetId>('a4-grid');
   const [isExportingZip, setIsExportingZip] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
 
@@ -281,26 +289,39 @@ export function BatchView({
     }
   };
 
-  const handleExportPdfSheet = async () => {
+  const handleExportPdfSheet = async (directPrint = false) => {
     if (validItems.length === 0) {
       onNotify('Tidak ada kode valid untuk diekspor ke PDF.', 'error');
       return;
     }
     setIsExportingPdf(true);
-    const ok = await exportStickerSheetPdf(
-      validItems.map((i) => i.config),
-      {
-        columns: 3,
-        showCutGuides: true,
-        sheetTitle: `GarisKode Batch · ${activeSymbology.name}`,
-      },
-      `gariskode_batch_${baseConfig.format.toLowerCase()}_${validItems.length}item_a4.pdf`
-    );
+    const presetSpec = getLabelPrintPreset(labelPreset);
+    const sheetOptions = {
+      columns: 3 as const,
+      showCutGuides: true,
+      preset: labelPreset,
+      sheetTitle: `GarisKode Batch · ${activeSymbology.name} (${presetSpec.shortName})`,
+    };
+    const ok = directPrint
+      ? await printStickerSheetPdf(
+          validItems.map((i) => i.config),
+          sheetOptions
+        )
+      : await exportStickerSheetPdf(
+          validItems.map((i) => i.config),
+          sheetOptions,
+          `gariskode_batch_${baseConfig.format.toLowerCase()}_${validItems.length}item_${labelPreset}.pdf`
+        );
     setIsExportingPdf(false);
     if (ok) {
-      onNotify(`Lembar stiker PDF A4 (${validItems.length} item) berhasil diunduh.`, 'success');
+      onNotify(
+        directPrint
+          ? `Dialog cetak ${presetSpec.shortName} (${validItems.length} label) siap dicetak.`
+          : `PDF ${presetSpec.shortName} (${validItems.length} item) berhasil diunduh.`,
+        'success'
+      );
     } else {
-      onNotify('Gagal mengekspor PDF A4.', 'error');
+      onNotify('Gagal menyusun PDF cetak label.', 'error');
     }
   };
 
@@ -428,14 +449,42 @@ export function BatchView({
 
           {batchMode === 'general' && canBatchGeneral && (
             <>
+              <div className="w-44 sm:w-48">
+                <ThemedSelect
+                  id="batch-label-preset"
+                  ariaLabel="Ukuran kertas cetak label"
+                  menuTitle="Preset Thermal & Stiker"
+                  value={labelPreset}
+                  onChange={(val) => setLabelPreset(val as LabelPrintPresetId)}
+                  options={LABEL_PRINT_PRESETS.map((p) => ({
+                    value: p.id,
+                    label: p.shortName,
+                    hint: `${p.sizeLabel} · ${p.description}`,
+                  }))}
+                  triggerClassName="h-10 min-h-0 px-3 py-1 rounded-xl"
+                  valueClassName="text-xs font-semibold"
+                  menuMinWidth={250}
+                />
+              </div>
+
               <button
                 type="button"
-                onClick={handleExportPdfSheet}
+                onClick={() => void handleExportPdfSheet(false)}
+                disabled={validItems.length === 0 || isExportingPdf}
+                className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
+              >
+                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{isExportingPdf ? 'Menyusun...' : 'PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleExportPdfSheet(true)}
                 disabled={validItems.length === 0 || isExportingPdf}
                 className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
               >
                 <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{isExportingPdf ? 'Menyusun PDF...' : 'PDF A4'}</span>
+                <span>Cetak</span>
               </button>
 
               <button

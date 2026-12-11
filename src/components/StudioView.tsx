@@ -33,6 +33,7 @@ import {
 import type {
   BarcodeConfig,
   BarcodeFormat,
+  DynamicQrAnalyticsReport,
   DynamicQrLink,
   FeatureKey,
   PngScale,
@@ -53,6 +54,9 @@ import {
 import {
   exportStickerSheetPdf,
   generateSingleDesignPdfBlob,
+  getLabelPrintPreset,
+  printStickerSheetPdf,
+  type LabelPrintPresetId,
 } from '../utils/pdfSheetExporter';
 import { AnimatedScannerOverlay } from './AnimatedScannerOverlay';
 import { BarcodeSvg } from './BarcodeSvg';
@@ -78,6 +82,7 @@ interface StudioViewProps {
   onSaveDynamicLink: (payload: UpsertDynamicLinkPayload) => Promise<DynamicQrLink>;
   onToggleDynamicActive: (slug: string) => Promise<DynamicQrLink>;
   onRemoveDynamicLink: (id: string) => Promise<void>;
+  onFetchDynamicAnalytics: (linkId: string, days: 7 | 30) => Promise<DynamicQrAnalyticsReport>;
   onTestDynamicScan: (slug: string) => void;
   onOpenScannerTest: () => void;
   onOpenAccountModal: () => void;
@@ -100,6 +105,7 @@ export function StudioView({
   onSaveDynamicLink,
   onToggleDynamicActive,
   onRemoveDynamicLink,
+  onFetchDynamicAnalytics,
   onTestDynamicScan,
   onOpenScannerTest,
   onOpenAccountModal,
@@ -308,7 +314,12 @@ export function StudioView({
     }
   };
 
-  const handleExportA4Pdf = async (copies = 12, cols: 2 | 3 | 4 = 3) => {
+  const handleExportA4Pdf = async (
+    copies = 12,
+    cols: 2 | 3 | 4 = 3,
+    preset: LabelPrintPresetId = 'a4-grid',
+    directPrint = false
+  ) => {
     if (!canExportPdfA4) {
       onRequirePremium('export_pdf_a4');
       return;
@@ -316,21 +327,33 @@ export function StudioView({
     if (!renderResult.valid) return;
     setIsExportingPdf(true);
     const list = Array.from({ length: copies }, () => config);
-    const filename = buildExportFilename(config, 'pdf').replace('.pdf', `_a4_${copies}stiker.pdf`);
-    const ok = await exportStickerSheetPdf(
-      list,
-      {
-        columns: cols,
-        showCutGuides: true,
-        sheetTitle: `GarisKode · ${activeSymbology.name} (${copies} Stiker A4)`,
-      },
-      filename
-    );
+    const presetSpec = getLabelPrintPreset(preset);
+    const sheetOptions = {
+      columns: cols,
+      showCutGuides: true,
+      preset,
+      sheetTitle: `GarisKode · ${activeSymbology.name} (${copies}× ${presetSpec.shortName})`,
+    };
+    const ok = directPrint
+      ? await printStickerSheetPdf(list, sheetOptions)
+      : await exportStickerSheetPdf(
+          list,
+          sheetOptions,
+          buildExportFilename(config, 'pdf').replace(
+            '.pdf',
+            `_${preset}_${copies}label.pdf`
+          )
+        );
     setIsExportingPdf(false);
     if (ok) {
-      onNotify(`Lembar stiker A4 PDF (${copies} label) berhasil diunduh.`, 'success');
+      onNotify(
+        directPrint
+          ? `Dialog cetak ${presetSpec.shortName} (${copies} label) siap dicetak.`
+          : `PDF ${presetSpec.shortName} (${copies} label) berhasil diunduh.`,
+        'success'
+      );
     } else {
-      onNotify('Gagal menyusun lembar PDF A4.', 'error');
+      onNotify('Gagal menyusun PDF cetak label.', 'error');
     }
   };
 
@@ -883,6 +906,7 @@ export function StudioView({
                   onSaveLink={onSaveDynamicLink}
                   onToggleActive={onToggleDynamicActive}
                   onRemoveLink={onRemoveDynamicLink}
+                  onFetchAnalytics={onFetchDynamicAnalytics}
                   onTestDynamicScan={onTestDynamicScan}
                   onNotify={onNotify}
                 />

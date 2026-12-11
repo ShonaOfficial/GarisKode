@@ -11,6 +11,7 @@ import { BatchView } from './components/BatchView';
 import { DynamicRedirectModal } from './components/DynamicRedirectModal';
 import { GuideView } from './components/GuideView';
 import { HistoryView } from './components/HistoryView';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PricingModal } from './components/PricingModal';
 import { ScannerView } from './components/ScannerView';
 import { SmoothBottomNav } from './components/SmoothBottomNav';
@@ -186,7 +187,9 @@ export default function App() {
     toggleActive: toggleDynamicActive,
     removeLink: removeDynamicLink,
     resolvePublicLink,
+    unlockPublicLink,
     trackPublicEvent,
+    fetchLinkAnalytics,
   } = useDynamicLinks(auth.user, handleRequirePremium);
 
   const openDynamicResolution = useCallback(
@@ -416,6 +419,8 @@ export default function App() {
         onLogout={auth.logout}
       />
 
+      <OfflineIndicator />
+
       {siteConfig.announcementEnabled && siteConfig.announcementText && (
         <div className="border-b ui-divider bg-[var(--accent-soft)]/55">
           <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-2 flex items-center justify-center gap-2 text-xs text-[var(--text-primary)]">
@@ -441,6 +446,7 @@ export default function App() {
             onToggleDynamicActive={toggleDynamicActive}
             onRemoveDynamicLink={removeDynamicLink}
             onTestDynamicScan={handleTestDynamicScan}
+            onFetchDynamicAnalytics={fetchLinkAnalytics}
             onOpenScannerTest={handleOpenScannerTest}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             isSignedIn={Boolean(auth.user)}
@@ -495,6 +501,7 @@ export default function App() {
           <ApiDocsView
             user={auth.user}
             canonicalOrigin={siteConfig.canonicalUrl}
+            siteConfig={siteConfig}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             onNotify={notify}
           />
@@ -679,6 +686,8 @@ export default function App() {
           }}
           onEditInStudio={handleEditDynamicInStudio}
           onRecordView={handleRecordDynamicView}
+          onUnlockLink={unlockPublicLink}
+          onUnlockedState={setResolvedDynamicLink}
         />
       )}
 

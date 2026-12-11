@@ -56,7 +56,19 @@ interface AdminViewProps {
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
-type AdminSectionTab = 'plans' | 'users' | 'adsense' | 'search' | 'seo';
+type AdminSectionTab = 'plans' | 'api' | 'users' | 'adsense' | 'search' | 'seo';
+
+interface AdminApiKeyRow {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  name: string;
+  keyPrefix: string;
+  requestCount: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
 
 const EMPTY_SETTINGS: SiteSettings = {
   siteTitle: 'GarisKode — Generator Barcode',
@@ -81,6 +93,14 @@ const EMPTY_SETTINGS: SiteSettings = {
   premiumPackages: cloneDefaultPremiumPackages(),
   paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
   paymentContactUrl: '',
+  apiEnabled: true,
+  apiPublicEnabled: true,
+  apiAllowKeyCreation: true,
+  apiMaxKeysPerUser: 5,
+  apiMaxKeysPerPremium: 15,
+  apiPublicLimitPerMin: 60,
+  apiUserLimitPerMin: 300,
+  apiPremiumLimitPerMin: 1000,
   updatedAt: '',
   updatedBy: null,
 };
@@ -149,6 +169,10 @@ export function AdminView({
   const [copiedResetLink, setCopiedResetLink] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedHead, setCopiedHead] = useState(false);
+  const [adminApiKeys, setAdminApiKeys] = useState<AdminApiKeyRow[]>([]);
+  const [adminApiTotalRequests, setAdminApiTotalRequests] = useState(0);
+  const [loadingAdminApiKeys, setLoadingAdminApiKeys] = useState(false);
+  const [revokingAdminKeyId, setRevokingAdminKeyId] = useState<string | null>(null);
 
   const loadSettings = useCallback(async () => {
     setLoadingSettings(true);
@@ -202,10 +226,53 @@ export function AdminView({
     }
   }, [onNotify]);
 
+  const loadAdminApiKeys = useCallback(async () => {
+    setLoadingAdminApiKeys(true);
+    try {
+      const res = await fetch('/api/admin/api-keys', { credentials: 'include' });
+      const data = await parseApiJson<{
+        totalActiveKeys?: number;
+        totalRequests?: number;
+        keys?: AdminApiKeyRow[];
+        error?: string;
+      }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memuat daftar API Key.');
+      }
+      setAdminApiKeys(Array.isArray(data.keys) ? data.keys : []);
+      setAdminApiTotalRequests(Number(data.totalRequests) || 0);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memuat daftar API Key.', 'error');
+    } finally {
+      setLoadingAdminApiKeys(false);
+    }
+  }, [onNotify]);
+
+  const handleAdminRevokeApiKey = async (keyItem: AdminApiKeyRow) => {
+    setRevokingAdminKeyId(keyItem.id);
+    try {
+      const res = await fetch(`/api/admin/api-keys/${encodeURIComponent(keyItem.id)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const data = await parseApiJson<{ error?: string }>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal mencabut API Key.');
+      }
+      setAdminApiKeys((prev) => prev.filter((k) => k.id !== keyItem.id));
+      onNotify(`API Key "${keyItem.name}" (${keyItem.userEmail}) berhasil dicabut.`, 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal mencabut API Key.', 'error');
+    } finally {
+      setRevokingAdminKeyId(null);
+    }
+  };
+
   useEffect(() => {
     void loadSettings();
     void loadUsers();
-  }, [loadSettings, loadUsers]);
+    void loadAdminApiKeys();
+  }, [loadSettings, loadUsers, loadAdminApiKeys]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -614,6 +681,7 @@ export function AdminView({
         {(
           [
             { id: 'plans', label: 'Paket & Akses Fitur', Icon: Crown },
+            { id: 'api', label: 'Pengaturan API', Icon: Code2 },
             { id: 'users', label: 'Pengguna & Masa Aktif', Icon: Users },
             { id: 'adsense', label: 'AdSense & ads.txt', Icon: Megaphone },
             { id: 'search', label: 'Search Console & Analytics', Icon: SearchCheck },
@@ -1623,6 +1691,436 @@ export function AdminView({
                     className="w-full px-3.5 py-2.5 text-sm rounded-xl ui-input"
                   />
                 </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'api' && (
+            <div className="space-y-7">
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
+                    <Code2 className="w-5 h-5 text-[var(--accent-readable)]" aria-hidden="true" />
+                    <span>Kontrol Layanan &amp; Kuota API GarisKode</span>
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5">
+                    Aktifkan atau nonaktifkan endpoint API QR/Barcode serta atur batas jumlah API Key dan kuota permintaan per menit.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        apiEnabled: true,
+                        apiPublicEnabled: true,
+                        apiAllowKeyCreation: true,
+                        apiMaxKeysPerUser: 5,
+                        apiMaxKeysPerPremium: 15,
+                        apiPublicLimitPerMin: 60,
+                        apiUserLimitPerMin: 300,
+                        apiPremiumLimitPerMin: 1000,
+                      }))
+                    }
+                    className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                  >
+                    Preset Standar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((prev) => ({
+                        ...prev,
+                        apiEnabled: true,
+                        apiPublicEnabled: false,
+                        apiAllowKeyCreation: true,
+                        apiMaxKeysPerUser: 2,
+                        apiMaxKeysPerPremium: 10,
+                        apiPublicLimitPerMin: 20,
+                        apiUserLimitPerMin: 120,
+                        apiPremiumLimitPerMin: 600,
+                      }))
+                    }
+                    className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                  >
+                    Preset Ketat (Wajib Key)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSave()}
+                    className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+                  >
+                    <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{saving ? 'Menyimpan...' : 'Simpan Pengaturan'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Overview Strip */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="ui-well rounded-2xl p-4 space-y-1">
+                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    Status Layanan API
+                  </div>
+                  <div
+                    className={`font-display text-lg font-bold ${
+                      settings.apiEnabled ? 'text-emerald-500' : 'text-red-500'
+                    }`}
+                  >
+                    {settings.apiEnabled ? 'Aktif' : 'Dinonaktifkan'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {settings.apiEnabled
+                      ? settings.apiPublicEnabled
+                        ? 'Publik & API Key dapat mengakses'
+                        : 'Hanya pengguna dengan API Key'
+                      : 'Semua permintaan /api/qr & /api/barcode diblokir'}
+                  </div>
+                </div>
+
+                <div className="ui-well rounded-2xl p-4 space-y-1">
+                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    Total API Key Aktif
+                  </div>
+                  <div className="font-display text-lg font-bold text-[var(--text-primary)] tabular-nums">
+                    {adminApiKeys.length.toLocaleString('id-ID')}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Batas per akun: {settings.apiMaxKeysPerUser} Free · {settings.apiMaxKeysPerPremium} Pro
+                  </div>
+                </div>
+
+                <div className="ui-well rounded-2xl p-4 space-y-1">
+                  <div className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    Total Permintaan (Key Aktif)
+                  </div>
+                  <div className="font-display text-lg font-bold text-[var(--accent-readable)] tabular-nums">
+                    {adminApiTotalRequests.toLocaleString('id-ID')}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Kuota: {settings.apiPublicLimitPerMin} / {settings.apiUserLimitPerMin} /{' '}
+                    {settings.apiPremiumLimitPerMin} req/mnt
+                  </div>
+                </div>
+              </div>
+
+              {/* Access Switches */}
+              <div className="space-y-3">
+                <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                  Saklar Akses API
+                </h3>
+                <div className="border ui-divider rounded-2xl divide-y ui-divider overflow-hidden">
+                  <label className="px-4 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-[var(--accent-soft)]/15 transition-colors">
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                        Aktifkan Layanan API GarisKode (Saklar Utama)
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-[var(--text-muted)] mt-0.5">
+                        Jika dimatikan, seluruh endpoint <code className="font-mono">/api/qr</code>,{' '}
+                        <code className="font-mono">/api/barcode</code>, dan pembuatan kunci baru akan mengembalikan status nonaktif (503).
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.apiEnabled}
+                      onChange={(e) =>
+                        setSettings((prev) => ({ ...prev, apiEnabled: e.target.checked }))
+                      }
+                      className="toggle toggle-primary shrink-0"
+                    />
+                  </label>
+
+                  <label className="px-4 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-[var(--accent-soft)]/15 transition-colors">
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                        Aktifkan Mode API Publik (Tanpa API Key)
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-[var(--text-muted)] mt-0.5">
+                        Izinkan pengunjung langsung memanggil API di Excel, Google Sheets, atau HTML tanpa daftar akun. Matikan jika ingin mewajibkan API Key.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={!settings.apiEnabled}
+                      checked={settings.apiPublicEnabled}
+                      onChange={(e) =>
+                        setSettings((prev) => ({ ...prev, apiPublicEnabled: e.target.checked }))
+                      }
+                      className="toggle toggle-primary shrink-0"
+                    />
+                  </label>
+
+                  <label className="px-4 py-3.5 flex items-center justify-between gap-4 cursor-pointer hover:bg-[var(--accent-soft)]/15 transition-colors">
+                    <div className="min-w-0">
+                      <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                        Izinkan Pengguna Membuat API Key Baru
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-[var(--text-muted)] mt-0.5">
+                        Jika dimatikan, kunci lama yang sudah dibuat tetap berfungsi, namun tombol pembuatan API Key baru ditutup.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={!settings.apiEnabled}
+                      checked={settings.apiAllowKeyCreation}
+                      onChange={(e) =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          apiAllowKeyCreation: e.target.checked,
+                        }))
+                      }
+                      className="toggle toggle-primary shrink-0"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Numeric Quotas & Key Limits */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 pt-2">
+                <div className="ui-well rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                      Batas Jumlah API Key per Pengguna
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      Atur berapa banyak kunci aktif yang boleh dimiliki setiap akun. Isi <code className="font-mono">0</code> untuk Free jika API Key khusus Premium.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label
+                        htmlFor="admin-api-max-user"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Maks. API Key Akun Free (0–50)
+                      </label>
+                      <input
+                        id="admin-api-max-user"
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={settings.apiMaxKeysPerUser}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            apiMaxKeysPerUser: Math.max(
+                              0,
+                              Math.min(50, Number.parseInt(e.target.value, 10) || 0)
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl ui-input"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="admin-api-max-pro"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Maks. API Key Akun Premium (1–100)
+                      </label>
+                      <input
+                        id="admin-api-max-pro"
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={settings.apiMaxKeysPerPremium}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            apiMaxKeysPerPremium: Math.max(
+                              1,
+                              Math.min(100, Number.parseInt(e.target.value, 10) || 1)
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl ui-input"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="ui-well rounded-2xl p-4 sm:p-5 space-y-4">
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
+                      Batas Jumlah Request API per Menit
+                    </h3>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      Kuota request per menit per IP (Publik) atau per API Key (Pengguna &amp; Premium).
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label
+                        htmlFor="admin-api-rate-public"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Publik / mnt
+                      </label>
+                      <input
+                        id="admin-api-rate-public"
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={settings.apiPublicLimitPerMin}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            apiPublicLimitPerMin: Math.max(
+                              1,
+                              Math.min(10000, Number.parseInt(e.target.value, 10) || 1)
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl ui-input"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="admin-api-rate-user"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        User Free / mnt
+                      </label>
+                      <input
+                        id="admin-api-rate-user"
+                        type="number"
+                        min={1}
+                        max={20000}
+                        value={settings.apiUserLimitPerMin}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            apiUserLimitPerMin: Math.max(
+                              1,
+                              Math.min(20000, Number.parseInt(e.target.value, 10) || 1)
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl ui-input"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="admin-api-rate-pro"
+                        className="block text-[11px] font-semibold text-[var(--text-secondary)] mb-1"
+                      >
+                        Premium / mnt
+                      </label>
+                      <input
+                        id="admin-api-rate-pro"
+                        type="number"
+                        min={1}
+                        max={100000}
+                        value={settings.apiPremiumLimitPerMin}
+                        onChange={(e) =>
+                          setSettings((prev) => ({
+                            ...prev,
+                            apiPremiumLimitPerMin: Math.max(
+                              1,
+                              Math.min(100000, Number.parseInt(e.target.value, 10) || 1)
+                            ),
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums rounded-xl ui-input"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Active User API Keys Table */}
+              <div className="pt-6 border-t ui-divider space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-[var(--text-primary)]">
+                      Daftar API Key Pengguna Aktif ({adminApiKeys.length})
+                    </h3>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Pantau pemakaian kunci API pengguna dan cabut kunci jika terjadi penyalahgunaan.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadAdminApiKeys()}
+                    disabled={loadingAdminApiKeys}
+                    className="btn btn-sm h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary shrink-0"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${loadingAdminApiKeys ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>Segarkan</span>
+                  </button>
+                </div>
+
+                {adminApiKeys.length === 0 ? (
+                  <div className="p-6 rounded-2xl ui-well text-center text-xs text-[var(--text-muted)]">
+                    Belum ada API Key pengguna yang aktif saat ini.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto border ui-divider rounded-2xl">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                      <thead>
+                        <tr className="border-b ui-divider text-[11px] font-semibold text-[var(--text-muted)]">
+                          <th className="py-3 px-4">Nama Kunci &amp; Prefix</th>
+                          <th className="py-3 px-4">Pemilik</th>
+                          <th className="py-3 px-4">Total Hit</th>
+                          <th className="py-3 px-4 text-right">Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {adminApiKeys.map((item) => (
+                          <tr
+                            key={item.id}
+                            className="border-b last:border-b-0 ui-divider hover:bg-[var(--accent-soft)]/25 transition-colors"
+                          >
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="font-semibold text-[var(--text-primary)]">
+                                {item.name}
+                              </div>
+                              <code className="font-mono text-[11px] text-[var(--accent-readable)]">
+                                {item.keyPrefix}
+                              </code>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap">
+                              <div className="font-medium text-[var(--text-primary)]">
+                                {item.userName}
+                              </div>
+                              <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                                {item.userEmail}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap font-mono font-semibold text-[var(--text-primary)] tabular-nums">
+                              {item.requestCount.toLocaleString('id-ID')}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                disabled={revokingAdminKeyId === item.id}
+                                onClick={() => void handleAdminRevokeApiKey(item)}
+                                className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-lg ui-btn ui-btn-secondary text-red-500"
+                              >
+                                <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                <span>
+                                  {revokingAdminKeyId === item.id ? 'Mencabut...' : 'Cabut'}
+                                </span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
           )}

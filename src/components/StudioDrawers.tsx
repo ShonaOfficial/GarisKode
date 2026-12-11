@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   ArrowLeftRight,
+  Download,
   ImagePlus,
   Lock,
   Printer,
@@ -34,6 +35,11 @@ import type {
   TextPosition,
 } from '../types/barcode';
 import { isValidHex } from '../utils/barcodeEngine';
+import {
+  LABEL_PRINT_PRESETS,
+  getLabelPrintPreset,
+  type LabelPrintPresetId,
+} from '../utils/pdfSheetExporter';
 import { ThemedSelect } from './ThemedSelect';
 
 export type StudioDrawerTab = 'none' | 'color' | 'logo' | 'frame' | 'layout';
@@ -57,7 +63,12 @@ interface StudioDrawersProps {
   onFrameHexDraft: (v: string) => void;
   onUpdateConfig: (patch: Partial<BarcodeConfig>) => void;
   onSwapColors: () => void;
-  onExportA4Pdf: (copies: number, cols: 2 | 3 | 4) => Promise<void>;
+  onExportA4Pdf: (
+    copies: number,
+    cols: 2 | 3 | 4,
+    preset?: LabelPrintPresetId,
+    directPrint?: boolean
+  ) => Promise<void>;
   isExportingPdf: boolean;
   canExport: boolean;
   hasFeature: (key: FeatureKey) => boolean;
@@ -94,6 +105,7 @@ export function StudioDrawers({
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const [pdfCopies, setPdfCopies] = useState<number>(12);
   const [pdfCols, setPdfCols] = useState<2 | 3 | 4>(3);
+  const [labelPreset, setLabelPreset] = useState<LabelPrintPresetId>('a4-grid');
 
   const handleHexInput = (
     raw: string,
@@ -1014,20 +1026,54 @@ export function StudioDrawers({
           </div>
         )}
 
-        {/* A4 Sticker Print Sheet PDF Exporter */}
+        {/* Precision Thermal & Sticker Print Sheet PDF Exporter */}
         <div className="pt-3 border-t ui-divider space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between text-xs gap-2">
             <span className="font-semibold text-[var(--text-primary)]">
-              Lembar Stiker Siap Cetak A4 (PDF)
+              Cetak Label Thermal &amp; Stiker Presisi (mm)
             </span>
-            <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
-              {pdfCopies} stiker · {pdfCols} kolom
+            <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums shrink-0">
+              {getLabelPrintPreset(labelPreset).sizeLabel}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <ThemedSelect
+            id="studio-label-preset"
+            ariaLabel="Pilih ukuran kertas atau stiker label"
+            prefixLabel="Ukuran:"
+            menuTitle="Preset Kertas Thermal & Stiker"
+            value={labelPreset}
+            onChange={(val) => {
+              const next = val as LabelPrintPresetId;
+              setLabelPreset(next);
+              if (next.startsWith('thermal-')) {
+                setPdfCopies(1);
+              } else if (next === 'tj-103') {
+                setPdfCopies(12);
+              } else if (next === 'tj-121') {
+                setPdfCopies(10);
+              } else {
+                setPdfCopies(12);
+              }
+            }}
+            options={LABEL_PRINT_PRESETS.map((p) => ({
+              value: p.id,
+              label: p.name,
+              hint: p.description,
+            }))}
+            triggerClassName="min-h-[42px] px-3 py-1.5 rounded-xl"
+            valueClassName="text-xs font-semibold"
+            menuMinWidth={260}
+          />
+
+          <div className={`grid gap-2 ${labelPreset === 'a4-grid' ? 'grid-cols-2' : 'grid-cols-1'}`}>
             <div className="ui-well grid grid-cols-4 gap-0.5 p-0.5 rounded-xl">
-              {[6, 12, 18, 24].map((qty) => (
+              {(labelPreset.startsWith('thermal-')
+                ? [1, 5, 10, 20]
+                : labelPreset === 'tj-121'
+                  ? [10, 20, 30, 50]
+                  : [6, 12, 18, 24]
+              ).map((qty) => (
                 <button
                   key={qty}
                   type="button"
@@ -1040,47 +1086,67 @@ export function StudioDrawers({
                 </button>
               ))}
             </div>
-            <div className="ui-well grid grid-cols-3 gap-0.5 p-0.5 rounded-xl">
-              {([2, 3, 4] as (2 | 3 | 4)[]).map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  onClick={() => setPdfCols(c)}
-                  className={`py-1.5 text-[11px] font-semibold rounded-lg cursor-pointer tabular-nums ${
-                    pdfCols === c ? 'ui-seg-active' : 'text-[var(--text-muted)]'
-                  }`}
-                >
-                  {c} kol
-                </button>
-              ))}
-            </div>
+            {labelPreset === 'a4-grid' && (
+              <div className="ui-well grid grid-cols-3 gap-0.5 p-0.5 rounded-xl">
+                {([2, 3, 4] as (2 | 3 | 4)[]).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setPdfCols(c)}
+                    className={`py-1.5 text-[11px] font-semibold rounded-lg cursor-pointer tabular-nums ${
+                      pdfCols === c ? 'ui-seg-active' : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {c} kol
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
-          <button
-            type="button"
-            disabled={!canExport || isExportingPdf}
-            onClick={() => {
-              if (!hasFeature('export_pdf_a4')) {
-                onRequirePremium('export_pdf_a4');
-                return;
-              }
-              void onExportA4Pdf(pdfCopies, pdfCols);
-            }}
-            className="w-full btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
-          >
-            {hasFeature('export_pdf_a4') ? (
-              <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
-            ) : (
-              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
-            )}
-            <span>
-              {isExportingPdf
-                ? 'Menyusun PDF A4...'
-                : hasFeature('export_pdf_a4')
-                  ? `Unduh Lembar Stiker A4 PDF (${pdfCopies} stiker)`
-                  : `Unduh Stiker A4 PDF (${pdfCopies} stiker) · Pro`}
-            </span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={!canExport || isExportingPdf}
+              onClick={() => {
+                if (!hasFeature('export_pdf_a4')) {
+                  onRequirePremium('export_pdf_a4');
+                  return;
+                }
+                void onExportA4Pdf(pdfCopies, pdfCols, labelPreset, false);
+              }}
+              className="w-full btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+            >
+              {hasFeature('export_pdf_a4') ? (
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {isExportingPdf
+                  ? 'Menyusun PDF...'
+                  : hasFeature('export_pdf_a4')
+                    ? `Unduh PDF (${pdfCopies}×)`
+                    : `Unduh PDF · Pro`}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canExport || isExportingPdf}
+              onClick={() => {
+                if (!hasFeature('export_pdf_a4')) {
+                  onRequirePremium('export_pdf_a4');
+                  return;
+                }
+                void onExportA4Pdf(pdfCopies, pdfCols, labelPreset, true);
+              }}
+              className="w-full btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-primary"
+            >
+              <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Cetak Langsung</span>
+            </button>
+          </div>
         </div>
       </div>
     );
