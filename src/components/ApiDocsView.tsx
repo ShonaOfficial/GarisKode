@@ -139,6 +139,7 @@ export function ApiDocsView({
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
   const [visibleKeyIds, setVisibleKeyIds] = useState<Record<string, boolean>>({});
   const [revealingId, setRevealingId] = useState<string | null>(null);
+  const [legacyNoticeKeyId, setLegacyNoticeKeyId] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
@@ -149,6 +150,7 @@ export function ApiDocsView({
     setRevealedSecrets({});
     setVisibleKeyIds({});
     setRevealingId(null);
+    setLegacyNoticeKeyId(null);
     setConfirmRevokeId(null);
   }, [user?.id]);
 
@@ -337,16 +339,21 @@ export function ApiDocsView({
       return;
     }
     if (item.canReveal === false) {
+      setLegacyNoticeKeyId((prev) => (prev === item.id ? null : item.id));
       onNotify(
-        'API Key lama ini dibuat sebelum fitur lihat ulang tersedia. Buat API Key baru agar dapat dilihat kapan saja.',
+        'API Key lama ini dibuat sebelum fitur lihat ulang aktif. Buat API Key baru agar dapat dilihat kapan saja.',
         'error'
       );
       return;
     }
+    setLegacyNoticeKeyId(null);
     setRevealingId(item.id);
     const res = await revealKey(item.id);
     setRevealingId(null);
     if (!res.ok || !res.secretKey) {
+      if (res.error?.includes('lama')) {
+        setLegacyNoticeKeyId(item.id);
+      }
       onNotify(res.error || 'Gagal membuka API Key.', 'error');
       return;
     }
@@ -1196,53 +1203,9 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                           <span className="text-sm font-bold text-[var(--text-primary)] truncate">
                             {item.name}
                           </span>
-                          <div className="inline-flex flex-wrap items-center gap-1.5 max-w-full">
-                            <code className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-readable)] break-all select-all">
-                              {isKeyVisible ? revealedSecret : item.keyPrefix}
-                            </code>
-                            <button
-                              type="button"
-                              disabled={isRevealing}
-                              onClick={() => void handleToggleRevealKey(item)}
-                              aria-label={
-                                isKeyVisible ? `Sembunyikan ${item.name}` : `Lihat ${item.name}`
-                              }
-                              title={
-                                isKeyVisible
-                                  ? 'Sembunyikan API Key'
-                                  : item.canReveal === false && !revealedSecret
-                                    ? 'Kunci lama — tidak dapat ditampilkan ulang'
-                                    : 'Lihat API Key'
-                              }
-                              className="w-7 h-7 rounded-lg ui-btn ui-btn-secondary inline-flex items-center justify-center shrink-0"
-                            >
-                              {isRevealing ? (
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                              ) : isKeyVisible ? (
-                                <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
-                              ) : (
-                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                              )}
-                            </button>
-                            {isKeyVisible && revealedSecret && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void copyText(`key-${item.id}`, revealedSecret, `API Key "${item.name}"`)
-                                }
-                                aria-label={`Salin ${item.name}`}
-                                title="Salin API Key"
-                                className="btn btn-xs h-7 min-h-0 px-2 rounded-lg ui-btn ui-btn-primary shrink-0"
-                              >
-                                {copiedId === `key-${item.id}` ? (
-                                  <Check className="w-3 h-3" aria-hidden="true" />
-                                ) : (
-                                  <Copy className="w-3 h-3" aria-hidden="true" />
-                                )}
-                                <span>{copiedId === `key-${item.id}` ? 'Tersalin' : 'Salin'}</span>
-                              </button>
-                            )}
-                          </div>
+                          <code className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-readable)] break-all select-all">
+                            {isKeyVisible ? revealedSecret : item.keyPrefix}
+                          </code>
                         </div>
                         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)]">
                           <span>
@@ -1254,9 +1217,61 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                           <span>Terakhir dipakai: {formatDateTimeShort(item.lastUsedAt)}</span>
                           <span>Dibuat: {formatDateTimeShort(item.createdAt)}</span>
                         </div>
+                        {legacyNoticeKeyId === item.id && (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                            Kunci ini dibuat sebelum fitur lihat ulang aktif, sehingga server hanya menyimpan ringkasannya. Buat API Key baru di atas agar bisa dibuka kembali kapan saja.
+                          </p>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isRevealing}
+                          onClick={() => void handleToggleRevealKey(item)}
+                          aria-label={
+                            isKeyVisible ? `Sembunyikan ${item.name}` : `Lihat ${item.name}`
+                          }
+                          title={
+                            isKeyVisible
+                              ? 'Sembunyikan API Key'
+                              : item.canReveal === false && !revealedSecret
+                                ? 'Kunci lama — tidak dapat ditampilkan ulang'
+                                : 'Lihat API Key'
+                          }
+                          className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-secondary"
+                        >
+                          {isRevealing ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : isKeyVisible ? (
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isRevealing ? 'Membuka...' : isKeyVisible ? 'Sembunyikan' : 'Lihat'}
+                          </span>
+                        </button>
+
+                        {isKeyVisible && revealedSecret && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(`key-${item.id}`, revealedSecret, `API Key "${item.name}"`)
+                            }
+                            aria-label={`Salin ${item.name}`}
+                            title="Salin API Key"
+                            className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-primary"
+                          >
+                            {copiedId === `key-${item.id}` ? (
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>{copiedId === `key-${item.id}` ? 'Tersalin' : 'Salin'}</span>
+                          </button>
+                        )}
+
                         {confirmRevokeId === item.id ? (
                           <>
                             <button
