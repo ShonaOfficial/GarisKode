@@ -1,14 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  BookOpen,
   CheckCircle2,
-  Code2,
-  History,
-  LayoutGrid,
-  Layers,
   Megaphone,
-  ScanLine,
-  ShieldCheck,
   XCircle,
 } from 'lucide-react';
 import { AccountModal } from './components/AccountModal';
@@ -20,8 +13,10 @@ import { GuideView } from './components/GuideView';
 import { HistoryView } from './components/HistoryView';
 import { PricingModal } from './components/PricingModal';
 import { ScannerView } from './components/ScannerView';
+import { SmoothBottomNav } from './components/SmoothBottomNav';
 import { StudioView } from './components/StudioView';
 import { TopBar } from './components/TopBar';
+import { UserPanelView } from './components/UserPanelView';
 import { DEFAULT_BARCODE_CONFIG } from './data/barcodePresets';
 import { useAuth } from './hooks/useAuth';
 import { useBarcodeHistory } from './hooks/useBarcodeHistory';
@@ -60,15 +55,6 @@ function loadSavedTheme(): UiTheme {
   }
   return 'neumorph';
 }
-
-const MOBILE_NAV: { id: AppView; label: string; Icon: typeof LayoutGrid }[] = [
-  { id: 'studio', label: 'Studio', Icon: LayoutGrid },
-  { id: 'scanner', label: 'Pindai', Icon: ScanLine },
-  { id: 'batch', label: 'Batch', Icon: Layers },
-  { id: 'api', label: 'API', Icon: Code2 },
-  { id: 'history', label: 'Riwayat', Icon: History },
-  { id: 'guide', label: 'Panduan', Icon: BookOpen },
-];
 
 function inferNotificationMeta(
   message: string,
@@ -424,8 +410,10 @@ export default function App() {
           void clearNotifications();
         }}
         user={auth.user}
+        canClaimAdmin={auth.canClaimAdmin}
         onOpenAccountModal={() => setAccountModalOpen(true)}
         onOpenPricingModal={handleOpenPricing}
+        onLogout={auth.logout}
       />
 
       {siteConfig.announcementEnabled && siteConfig.announcementText && (
@@ -519,6 +507,21 @@ export default function App() {
           />
         )}
 
+        {activeView === 'user-panel' && (
+          <UserPanelView
+            user={auth.user}
+            canClaimAdmin={auth.canClaimAdmin}
+            historyItems={historyItems}
+            dynamicLinks={dynamicLinks}
+            onNavigate={setActiveView}
+            onEditDynamicSlug={handleEditDynamicInStudio}
+            onOpenAccountModal={() => setAccountModalOpen(true)}
+            onOpenPricingModal={handleOpenPricing}
+            onLogout={auth.logout}
+            onNotify={notify}
+          />
+        )}
+
         {activeView === 'admin' && auth.user?.role === 'admin' && (
           <AdminView
             currentUserEmail={auth.user.email}
@@ -547,52 +550,65 @@ export default function App() {
           )}
       </main>
 
-      <footer className="hidden md:block border-t ui-divider mt-10">
-        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
-          <span>GarisKode · Generator Barcode 1D &amp; QR Code Statis/Dinamis</span>
-          <span>
-            {auth.storageMode === 'cloudflare-d1'
-              ? 'Sinkronisasi Cloudflare D1 aktif · Ekspor PNG, SVG, ZIP & PDF A4'
-              : 'Pemrosesan lokal & siap Cloudflare D1 · Ekspor PNG, SVG, ZIP & PDF A4'}
-          </span>
+      <footer className="border-t ui-divider mt-10 pb-28 md:pb-0">
+        <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[var(--text-muted)]">
+          <div className="text-center sm:text-left">
+            GarisKode · Generator Barcode 1D &amp; QR Code Statis/Dinamis
+          </div>
+          <nav
+            aria-label="Tautan footer"
+            className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveView('studio')}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('scanner')}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              Pindai
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('api')}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              API
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('guide')}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              Panduan
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('user-panel')}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              Panel User
+            </button>
+            {auth.user?.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setActiveView('admin')}
+                className="font-semibold text-[var(--accent-readable)] hover:underline cursor-pointer"
+              >
+                Panel Admin
+              </button>
+            )}
+          </nav>
         </div>
       </footer>
 
-      {/* Ergonomic Mobile Bottom Tab Bar with safe-area padding */}
-      <nav
-        aria-label="Navigasi bawah mobile"
-        className={`md:hidden fixed bottom-0 inset-x-0 z-30 ui-header border-t border-b-0 pt-1.5 pb-safe px-1 grid ${
-          auth.user?.role === 'admin' ? 'grid-cols-7' : 'grid-cols-6'
-        } items-center`}
-      >
-        {(auth.user?.role === 'admin'
-          ? [...MOBILE_NAV, { id: 'admin' as AppView, label: 'Admin', Icon: ShieldCheck }]
-          : MOBILE_NAV
-        ).map(({ id, label, Icon }) => {
-          const isActive = activeView === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setActiveView(id)}
-              className={`relative flex flex-col items-center justify-center gap-1 min-h-[48px] rounded-xl text-[10px] font-medium transition-colors cursor-pointer px-0.5 ${
-                isActive
-                  ? 'text-[var(--accent)] font-semibold'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              {isActive && (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-0 w-6 h-[2.5px] rounded-full bg-[var(--accent)]"
-                />
-              )}
-              <Icon className="w-[19px] h-[19px] shrink-0" aria-hidden="true" />
-              <span className="leading-none truncate max-w-full">{label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Smooth Floating Mobile Bottom Navigation Pill (collapses smoothly on scroll) */}
+      <SmoothBottomNav activeView={activeView} onChangeView={setActiveView} />
 
       {/* Account Auth & Profile Modal */}
       <AccountModal
@@ -672,7 +688,7 @@ export default function App() {
           role="status"
           aria-live="polite"
           style={{ backgroundColor: 'var(--toast-bg)', color: 'var(--toast-text)' }}
-          className="fixed bottom-20 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 flex items-center gap-2.5 px-4 py-3 text-sm font-medium rounded-xl shadow-xl border border-white/10 sm:max-w-sm animate-fade-in"
+          className="fixed bottom-24 md:bottom-5 left-4 right-4 sm:left-auto sm:right-5 z-50 flex items-center gap-2.5 px-4 py-3 text-sm font-medium rounded-xl shadow-xl border border-white/10 sm:max-w-sm animate-fade-in"
         >
           {toast.tone === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
