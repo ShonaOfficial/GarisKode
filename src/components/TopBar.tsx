@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { AppNotification, AppView, AuthUser, UiTheme } from '../types/barcode';
 import { NotificationsMenu } from './NotificationsMenu';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   activeView: AppView;
@@ -410,6 +411,8 @@ export function TopBar({
             )}
           </div>
 
+          <PWAInstallButton />
+
           <NotificationsMenu
             notifications={notifications}
             unreadCount={unreadNotifications}
@@ -776,6 +779,11 @@ export function TopBar({
                   </div>
                 </div>
               </button>
+
+              <PWAInstallButton
+                variant="menu-item"
+                onActionComplete={() => setOpenDropdown('none')}
+              />
             </div>
           </div>
 

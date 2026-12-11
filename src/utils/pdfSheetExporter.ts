@@ -2,10 +2,133 @@ import { jsPDF } from 'jspdf';
 import type { BarcodeConfig } from '../types/barcode';
 import { getEncodedValue, renderBarcodeToPngDataUrl } from './barcodeEngine';
 
+export type LabelPrintPresetId =
+  | 'a4-grid'
+  | 'thermal-40x30'
+  | 'thermal-50x30'
+  | 'thermal-58x40'
+  | 'thermal-100x150'
+  | 'tj-103'
+  | 'tj-121';
+
+export interface LabelPrintPresetSpec {
+  id: LabelPrintPresetId;
+  name: string;
+  shortName: string;
+  sizeLabel: string;
+  category: 'a4' | 'thermal' | 'tom-jerry';
+  description: string;
+  // For thermal rolls (1 label per exact-mm page)
+  pageWidthMm?: number;
+  pageHeightMm?: number;
+  padMm?: number;
+  // For fixed sticker sheets (Tom & Jerry A4)
+  cols?: number;
+  rows?: number;
+  cellW?: number;
+  cellH?: number;
+  marginX?: number;
+  marginTop?: number;
+  gapX?: number;
+  gapY?: number;
+}
+
+export const LABEL_PRINT_PRESETS: LabelPrintPresetSpec[] = [
+  {
+    id: 'a4-grid',
+    name: 'Lembar A4 Grid (Fleksibel)',
+    shortName: 'A4 Grid',
+    sizeLabel: '210 × 297 mm',
+    category: 'a4',
+    description: '2 / 3 / 4 kolom dengan garis bantu potong',
+  },
+  {
+    id: 'thermal-40x30',
+    name: 'Thermal Roll 40 × 30 mm',
+    shortName: 'Thermal 40×30',
+    sizeLabel: '40 × 30 mm',
+    category: 'thermal',
+    description: 'Label harga mini & SKU ritel',
+    pageWidthMm: 40,
+    pageHeightMm: 30,
+    padMm: 2,
+  },
+  {
+    id: 'thermal-50x30',
+    name: 'Thermal Roll 50 × 30 mm',
+    shortName: 'Thermal 50×30',
+    sizeLabel: '50 × 30 mm',
+    category: 'thermal',
+    description: 'Standar label produk & gudang',
+    pageWidthMm: 50,
+    pageHeightMm: 30,
+    padMm: 2.2,
+  },
+  {
+    id: 'thermal-58x40',
+    name: 'Thermal Roll 58 × 40 mm',
+    shortName: 'Thermal 58×40',
+    sizeLabel: '58 × 40 mm',
+    category: 'thermal',
+    description: 'Stiker thermal sedang & minuman',
+    pageWidthMm: 58,
+    pageHeightMm: 40,
+    padMm: 2.5,
+  },
+  {
+    id: 'thermal-100x150',
+    name: 'Thermal Resi 100 × 150 mm (A6)',
+    shortName: 'Resi 100×150',
+    sizeLabel: '100 × 150 mm',
+    category: 'thermal',
+    description: 'Resi pengiriman ekspedisi / paket',
+    pageWidthMm: 100,
+    pageHeightMm: 150,
+    padMm: 5,
+  },
+  {
+    id: 'tj-103',
+    name: 'Tom & Jerry No. 103 (A4 · 12 Label)',
+    shortName: 'T&J No. 103',
+    sizeLabel: '32 × 64 mm',
+    category: 'tom-jerry',
+    description: '3 kolom × 4 baris · 12 label per lembar A4',
+    cols: 3,
+    rows: 4,
+    cellW: 64,
+    cellH: 32,
+    marginX: 6,
+    marginTop: 14,
+    gapX: 3,
+    gapY: 4,
+  },
+  {
+    id: 'tj-121',
+    name: 'Tom & Jerry No. 121 (A4 · 10 Label)',
+    shortName: 'T&J No. 121',
+    sizeLabel: '38 × 75 mm',
+    category: 'tom-jerry',
+    description: '2 kolom × 5 baris · 10 label per lembar A4',
+    cols: 2,
+    rows: 5,
+    cellW: 75,
+    cellH: 38,
+    marginX: 25,
+    marginTop: 15,
+    gapX: 10,
+    gapY: 5,
+  },
+];
+
+export function getLabelPrintPreset(id?: LabelPrintPresetId): LabelPrintPresetSpec {
+  return LABEL_PRINT_PRESETS.find((p) => p.id === id) ?? LABEL_PRINT_PRESETS[0];
+}
+
 export interface PdfSheetOptions {
   columns: 2 | 3 | 4;
   showCutGuides: boolean;
   sheetTitle?: string;
+  preset?: LabelPrintPresetId;
 }
 
 /**
@@ -29,7 +152,6 @@ export async function generateSingleDesignPdfBlob(
   const pageH = 297;
   const marginX = 20;
 
-  // Header metadata
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13);
   doc.setTextColor(15, 23, 42);
@@ -42,12 +164,10 @@ export async function generateSingleDesignPdfBlob(
   const displayPayload = rawPayload.length > 78 ? `${rawPayload.slice(0, 75)}...` : rawPayload;
   doc.text(displayPayload || 'Kode GarisKode', marginX, 29);
 
-  // Subtle horizontal divider
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.35);
   doc.line(marginX, 34, pageW - marginX, 34);
 
-  // Fit high-resolution code cleanly inside a centered print box with subtle cut guide
   const maxBoxW = 140;
   const maxBoxH = 140;
   const imgRatio = img.width / Math.max(1, img.height);
@@ -81,7 +201,6 @@ export async function generateSingleDesignPdfBlob(
     'FAST'
   );
 
-  // Footer dimensions & cut note
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(148, 163, 184);
@@ -96,8 +215,10 @@ export async function generateSingleDesignPdfBlob(
 }
 
 /**
- * Generates a print-ready A4 sticker sheet PDF Blob containing either repeated copies of a
- * single Studio barcode/QR or a full list of Batch items with dashed cut guides.
+ * Generates a print-ready PDF Blob supporting:
+ * - A4 Grid (2/3/4 columns)
+ * - Exact-mm Thermal Roll Printers (40x30, 50x30, 58x40, 100x150 mm — 1 label per page)
+ * - Tom & Jerry A4 Sticker Sheets (No. 103 & No. 121)
  */
 export async function generateStickerSheetPdfBlob(
   configs: BarcodeConfig[],
@@ -105,9 +226,12 @@ export async function generateStickerSheetPdfBlob(
 ): Promise<Blob | null> {
   if (configs.length === 0) return null;
 
+  const preset = getLabelPrintPreset(options.preset);
+  const renderScale = preset.category === 'thermal' ? 4 : 2;
+
   const rendered: { dataUrl: string; width: number; height: number }[] = [];
   for (const cfg of configs) {
-    const img = await renderBarcodeToPngDataUrl(cfg, 2);
+    const img = await renderBarcodeToPngDataUrl(cfg, renderScale);
     if (img) {
       rendered.push(img);
     }
@@ -115,6 +239,105 @@ export async function generateStickerSheetPdfBlob(
 
   if (rendered.length === 0) return null;
 
+  // 1. THERMAL ROLL PRESETS (exact mm page size, 1 label per page)
+  if (preset.category === 'thermal' && preset.pageWidthMm && preset.pageHeightMm) {
+    const pageW = preset.pageWidthMm;
+    const pageH = preset.pageHeightMm;
+    const pad = preset.padMm ?? 2.2;
+    const orientation: 'landscape' | 'portrait' = pageW > pageH ? 'landscape' : 'portrait';
+
+    const doc = new jsPDF({
+      orientation,
+      unit: 'mm',
+      format: [pageW, pageH],
+    });
+
+    rendered.forEach((item, idx) => {
+      if (idx > 0) {
+        doc.addPage([pageW, pageH], orientation);
+      }
+      const maxImgW = pageW - pad * 2;
+      const maxImgH = pageH - pad * 2;
+      const imgRatio = item.width / Math.max(1, item.height);
+
+      let drawW = maxImgW;
+      let drawH = drawW / imgRatio;
+      if (drawH > maxImgH) {
+        drawH = maxImgH;
+        drawW = drawH * imgRatio;
+      }
+
+      const drawX = (pageW - drawW) / 2;
+      const drawY = (pageH - drawH) / 2;
+      doc.addImage(item.dataUrl, 'PNG', drawX, drawY, drawW, drawH, undefined, 'FAST');
+    });
+
+    return doc.output('blob');
+  }
+
+  // 2. TOM & JERRY A4 STICKER SHEETS (exact mm grid on A4)
+  if (
+    preset.category === 'tom-jerry' &&
+    preset.cols &&
+    preset.rows &&
+    preset.cellW &&
+    preset.cellH
+  ) {
+    const doc = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const cols = preset.cols;
+    const rows = preset.rows;
+    const cellW = preset.cellW;
+    const cellH = preset.cellH;
+    const marginX = preset.marginX ?? 10;
+    const marginTop = preset.marginTop ?? 14;
+    const gapX = preset.gapX ?? 3;
+    const gapY = preset.gapY ?? 4;
+    const perPage = cols * rows;
+
+    rendered.forEach((item, index) => {
+      const indexOnPage = index % perPage;
+      if (index > 0 && indexOnPage === 0) {
+        doc.addPage();
+      }
+      const col = indexOnPage % cols;
+      const row = Math.floor(indexOnPage / cols);
+      const cellX = marginX + col * (cellW + gapX);
+      const cellY = marginTop + row * (cellH + gapY);
+
+      if (options.showCutGuides) {
+        doc.setDrawColor(216, 224, 234);
+        doc.setLineWidth(0.2);
+        doc.setLineDashPattern([1.2, 1.2], 0);
+        doc.roundedRect(cellX, cellY, cellW, cellH, 2, 2, 'S');
+        doc.setLineDashPattern([], 0);
+      }
+
+      const innerPad = 2.5;
+      const maxImgW = cellW - innerPad * 2;
+      const maxImgH = cellH - innerPad * 2;
+      const imgRatio = item.width / Math.max(1, item.height);
+
+      let drawW = maxImgW;
+      let drawH = drawW / imgRatio;
+      if (drawH > maxImgH) {
+        drawH = maxImgH;
+        drawW = drawH * imgRatio;
+      }
+
+      const drawX = cellX + (cellW - drawW) / 2;
+      const drawY = cellY + (cellH - drawH) / 2;
+      doc.addImage(item.dataUrl, 'PNG', drawX, drawY, drawW, drawH, undefined, 'FAST');
+    });
+
+    return doc.output('blob');
+  }
+
+  // 3. DEFAULT A4 GRID
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -132,7 +355,6 @@ export async function generateStickerSheetPdfBlob(
   const usableW = pageW - marginX * 2;
   const cellW = (usableW - gap * (cols - 1)) / cols;
 
-  // Estimate aspect ratio from first item to size sticker rows gracefully
   const sampleAspect = rendered[0].height / Math.max(1, rendered[0].width);
   const idealCellH = Math.min(82, Math.max(32, cellW * sampleAspect + 8));
   const usableH = pageH - marginTop - marginBottom;
@@ -216,4 +438,53 @@ export async function exportStickerSheetPdf(
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
   return true;
+}
+
+/**
+ * Triggers native browser/thermal printing directly via a hidden iframe (never uses window.open).
+ */
+export async function printStickerSheetPdf(
+  configs: BarcodeConfig[],
+  options: PdfSheetOptions
+): Promise<boolean> {
+  const blob = await generateStickerSheetPdfBlob(configs, options);
+  if (!blob) return false;
+  const url = URL.createObjectURL(blob);
+
+  return new Promise<boolean>((resolve) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.src = url;
+
+    const cleanup = () => {
+      setTimeout(() => {
+        if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+        URL.revokeObjectURL(url);
+      }, 60_000);
+    };
+
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        cleanup();
+        resolve(true);
+      } catch {
+        cleanup();
+        resolve(false);
+      }
+    };
+    iframe.onerror = () => {
+      cleanup();
+      resolve(false);
+    };
+
+    document.body.appendChild(iframe);
+  });
 }

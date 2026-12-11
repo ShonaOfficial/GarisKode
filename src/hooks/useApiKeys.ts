@@ -12,6 +12,9 @@ export interface UserApiKeyItem {
 }
 
 export interface ApiKeyLimits {
+  apiEnabled: boolean;
+  apiPublicEnabled: boolean;
+  apiAllowKeyCreation: boolean;
   maxActiveKeys: number;
   publicPerMin: number;
   userPerMin: number;
@@ -21,6 +24,9 @@ export interface ApiKeyLimits {
 }
 
 const DEFAULT_LIMITS: ApiKeyLimits = {
+  apiEnabled: true,
+  apiPublicEnabled: true,
+  apiAllowKeyCreation: true,
   maxActiveKeys: 5,
   publicPerMin: 60,
   userPerMin: 300,

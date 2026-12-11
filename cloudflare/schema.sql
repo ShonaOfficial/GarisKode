@@ -72,6 +72,10 @@ CREATE TABLE IF NOT EXISTS dynamic_links (
   pdf_file_id TEXT,
   pdf_file_name TEXT,
   pdf_file_size INTEGER,
+  bio_json TEXT,
+  password_hash TEXT,
+  expires_at TEXT,
+  max_scans INTEGER,
   note TEXT NOT NULL DEFAULT '',
   active INTEGER NOT NULL DEFAULT 1,
   scan_count INTEGER NOT NULL DEFAULT 0,
@@ -88,6 +92,19 @@ CREATE INDEX IF NOT EXISTS idx_dynamic_links_user_updated
 
 CREATE INDEX IF NOT EXISTS idx_dynamic_links_slug
   ON dynamic_links(slug);
+
+CREATE TABLE IF NOT EXISTS dynamic_link_events (
+  id TEXT PRIMARY KEY,
+  link_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  device_type TEXT NOT NULL DEFAULT 'desktop',
+  os TEXT NOT NULL DEFAULT 'Lainnya',
+  browser TEXT NOT NULL DEFAULT 'Lainnya',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dynamic_events_link_created
+  ON dynamic_link_events(link_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS pdf_files (
   id TEXT PRIMARY KEY,

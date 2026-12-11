@@ -27,6 +27,19 @@ import {
   renderBarcodeApi,
   renderQrCodeApi,
 } from './server/codeApiRenderer.ts';
+import {
+  buildDynamicAnalyticsReport,
+  evaluateDynamicLinkAvailability,
+  hashDynamicPin,
+  parseStoredBioJson,
+  parseUserAgentSummary,
+  sanitizeBioPageData,
+  sanitizeExpiresAt,
+  sanitizeMaxScans,
+  verifyDynamicPin,
+  type DynamicContentType,
+  type DynamicLinkEventRecord,
+} from './server/dynamicQrHelpers.ts';
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -732,6 +745,10 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       pdf_file_id TEXT,
       pdf_file_name TEXT,
       pdf_file_size INTEGER,
+      bio_json TEXT,
+      password_hash TEXT,
+      expires_at TEXT,
+      max_scans INTEGER,
       note TEXT NOT NULL DEFAULT '',
       active INTEGER NOT NULL DEFAULT 1,
       scan_count INTEGER NOT NULL DEFAULT 0,
@@ -748,6 +765,10 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
     `ALTER TABLE dynamic_links ADD COLUMN pdf_file_id TEXT`,
     `ALTER TABLE dynamic_links ADD COLUMN pdf_file_name TEXT`,
     `ALTER TABLE dynamic_links ADD COLUMN pdf_file_size INTEGER`,
+    `ALTER TABLE dynamic_links ADD COLUMN bio_json TEXT`,
+    `ALTER TABLE dynamic_links ADD COLUMN password_hash TEXT`,
+    `ALTER TABLE dynamic_links ADD COLUMN expires_at TEXT`,
+    `ALTER TABLE dynamic_links ADD COLUMN max_scans INTEGER`,
     `ALTER TABLE dynamic_links ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE dynamic_links ADD COLUMN last_viewed_at TEXT`,
   ]) {
@@ -761,6 +782,22 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
   await runD1(
     env,
     'CREATE INDEX IF NOT EXISTS idx_dynamic_links_slug ON dynamic_links(slug)'
+  );
+  await runD1(
+    env,
+    `CREATE TABLE IF NOT EXISTS dynamic_link_events (
+      id TEXT PRIMARY KEY,
+      link_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      device_type TEXT NOT NULL DEFAULT 'desktop',
+      os TEXT NOT NULL DEFAULT 'Lainnya',
+      browser TEXT NOT NULL DEFAULT 'Lainnya',
+      created_at TEXT NOT NULL
+    )`
+  );
+  await runD1(
+    env,
+    'CREATE INDEX IF NOT EXISTS idx_dynamic_events_link_created ON dynamic_link_events(link_id, created_at DESC)'
   );
   await runD1(
     env,
@@ -878,7 +915,10 @@ function workerSanitizeSlug(raw: unknown): string {
     .slice(0, 28);
 }
 
-function workerValidateTargetUrl(raw: unknown, contentType: 'url' | 'pdf'): string | null {
+function workerValidateTargetUrl(raw: unknown, contentType: DynamicContentType): string | null {
+  if (contentType === 'bio') {
+    return typeof raw === 'string' && raw.trim() ? raw.trim().slice(0, 120) : 'bio://page';
+  }
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 2048) return null;
@@ -906,6 +946,10 @@ interface WorkerD1DynamicRow {
   pdf_file_id: string | null;
   pdf_file_name: string | null;
   pdf_file_size: number | null;
+  bio_json: string | null;
+  password_hash: string | null;
+  expires_at: string | null;
+  max_scans: number | null;
   note: string | null;
   active: number;
   scan_count: number | null;
@@ -916,16 +960,28 @@ interface WorkerD1DynamicRow {
   last_viewed_at: string | null;
 }
 
+const WORKER_DYNAMIC_COLUMNS = `id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+  bio_json, password_hash, expires_at, max_scans, note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at`;
+
+function workerNormalizeContentType(raw: string | null | undefined): DynamicContentType {
+  if (raw === 'pdf' || raw === 'bio') return raw;
+  return 'url';
+}
+
 function mapWorkerDynamicOwnerDto(row: WorkerD1DynamicRow) {
   return {
     id: row.id,
     slug: row.slug,
     title: row.title,
-    contentType: row.content_type === 'pdf' ? ('pdf' as const) : ('url' as const),
+    contentType: workerNormalizeContentType(row.content_type),
     targetUrl: row.target_url,
     pdfFileId: row.pdf_file_id ?? null,
     pdfFileName: row.pdf_file_name ?? null,
     pdfFileSize: row.pdf_file_size != null ? Number(row.pdf_file_size) : null,
+    bioPage: parseStoredBioJson(row.bio_json),
+    hasPassword: Boolean(row.password_hash),
+    expiresAt: row.expires_at ?? null,
+    maxScans: row.max_scans != null && Number(row.max_scans) > 0 ? Number(row.max_scans) : null,
     note: row.note ?? '',
     active: Boolean(row.active),
     scanCount: Number(row.scan_count) || 0,
@@ -937,17 +993,37 @@ function mapWorkerDynamicOwnerDto(row: WorkerD1DynamicRow) {
   };
 }
 
-function mapWorkerDynamicPublicDto(row: WorkerD1DynamicRow, isOwner: boolean) {
+function mapWorkerDynamicPublicDto(row: WorkerD1DynamicRow, isOwner: boolean, unlocked = false) {
+  const maxScans =
+    row.max_scans != null && Number(row.max_scans) > 0 ? Number(row.max_scans) : null;
+  const availability = evaluateDynamicLinkAvailability({
+    active: Boolean(row.active),
+    expiresAt: row.expires_at ?? null,
+    maxScans,
+    scanCount: Number(row.scan_count) || 0,
+  });
+  const isLocked = Boolean(row.password_hash) && !unlocked;
+  const hideDestination = !availability.available || isLocked;
+
   const base = {
     slug: row.slug,
     title: row.title,
-    contentType: row.content_type === 'pdf' ? ('pdf' as const) : ('url' as const),
-    targetUrl: row.target_url,
-    pdfFileId: row.pdf_file_id ?? null,
-    pdfFileName: row.pdf_file_name ?? null,
-    pdfFileSize: row.pdf_file_size != null ? Number(row.pdf_file_size) : null,
-    note: row.note ?? '',
+    contentType: workerNormalizeContentType(row.content_type),
+    targetUrl: hideDestination ? '' : row.target_url,
+    pdfFileId: hideDestination ? null : (row.pdf_file_id ?? null),
+    pdfFileName: hideDestination ? null : (row.pdf_file_name ?? null),
+    pdfFileSize: hideDestination
+      ? null
+      : row.pdf_file_size != null
+        ? Number(row.pdf_file_size)
+        : null,
+    bioPage: hideDestination ? null : parseStoredBioJson(row.bio_json),
+    note: hideDestination ? '' : (row.note ?? ''),
     active: Boolean(row.active),
+    locked: isLocked,
+    unavailableReason: availability.unavailableReason,
+    expiresAt: row.expires_at ?? null,
+    maxScans,
     isOwner,
   };
   if (isOwner) {
@@ -976,11 +1052,6 @@ interface WorkerD1ApiKeyRow {
   created_at: string;
 }
 
-const WORKER_MAX_API_KEYS = 5;
-const WORKER_CODE_API_PUBLIC_LIMIT = 60;
-const WORKER_CODE_API_USER_LIMIT = 300;
-const WORKER_CODE_API_PREMIUM_LIMIT = 1000;
-
 function mapWorkerApiKeyDto(row: WorkerD1ApiKeyRow) {
   return {
     id: row.id,
@@ -995,7 +1066,7 @@ function mapWorkerApiKeyDto(row: WorkerD1ApiKeyRow) {
 function buildPublicCodeApiHeaders(extra?: Record<string, string>): Headers {
   const headers = new Headers(extra);
   headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'X-API-Key, Authorization, Content-Type');
   headers.set(
     'Access-Control-Expose-Headers',
@@ -1028,13 +1099,25 @@ async function handleWorkerCodeRender(
   kind: 'qr' | 'barcode',
   request: Request,
   url: URL,
-  env: WorkerEnv
+  env: WorkerEnv,
+  forcedFormat?: 'png' | 'svg'
 ): Promise<Response> {
   const headers = buildPublicCodeApiHeaders();
   try {
+    const settings = await loadSiteSettings(env);
+    if (!settings.apiEnabled) {
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      return new Response(
+        JSON.stringify({
+          error: 'Layanan API GarisKode sedang dinonaktifkan sementara oleh Administrator.',
+        }),
+        { status: 503, headers }
+      );
+    }
+
     const rawKey = extractWorkerCodeApiKey(request, url);
     let tier: 'public' | 'user' | 'premium' = 'public';
-    let limitPerMin = WORKER_CODE_API_PUBLIC_LIMIT;
+    let limitPerMin = settings.apiPublicLimitPerMin;
     let maxQrSize = 1000;
     let maxBarcodeHeight = 240;
     const clientIp =
@@ -1084,15 +1167,24 @@ async function handleWorkerCodeRender(
       const ownerPublic = owner ? toPublicUser(env, owner) : null;
       if (ownerPublic && (ownerPublic.isPremiumActive || ownerPublic.role === 'admin')) {
         tier = 'premium';
-        limitPerMin = WORKER_CODE_API_PREMIUM_LIMIT;
+        limitPerMin = settings.apiPremiumLimitPerMin;
         maxQrSize = 2048;
         maxBarcodeHeight = 400;
       } else {
         tier = 'user';
-        limitPerMin = WORKER_CODE_API_USER_LIMIT;
+        limitPerMin = settings.apiUserLimitPerMin;
         maxQrSize = 1500;
         maxBarcodeHeight = 320;
       }
+    } else if (!settings.apiPublicEnabled) {
+      headers.set('Content-Type', 'application/json; charset=utf-8');
+      return new Response(
+        JSON.stringify({
+          error:
+            'Mode API publik sedang dinonaktifkan oleh Administrator. Gunakan API Key pribadi (parameter key atau header X-API-Key).',
+        }),
+        { status: 401, headers }
+      );
     }
 
     const decision = checkCodeApiRateLimit(bucketKey, limitPerMin);
@@ -1113,10 +1205,15 @@ async function handleWorkerCodeRender(
       );
     }
 
+    const effectiveParams = new URLSearchParams(url.searchParams);
+    if (forcedFormat && !effectiveParams.has('format')) {
+      effectiveParams.set('format', forcedFormat);
+    }
+
     const rendered =
       kind === 'qr'
-        ? await renderQrCodeApi(parseQrQueryParams(url.searchParams, maxQrSize))
-        : await renderBarcodeApi(parseBarcodeQueryParams(url.searchParams, maxBarcodeHeight));
+        ? await renderQrCodeApi(parseQrQueryParams(effectiveParams, maxQrSize))
+        : await renderBarcodeApi(parseBarcodeQueryParams(effectiveParams, maxBarcodeHeight));
 
     headers.set('Content-Type', rendered.contentType);
     headers.set('X-Content-Type-Options', 'nosniff');
@@ -1129,11 +1226,21 @@ async function handleWorkerCodeRender(
       usedKey ? 'private, max-age=300' : 'public, max-age=86400'
     );
     if (rendered.extension === 'svg') {
+      const svgText = rendered.body as string;
+      const svgLen = new TextEncoder().encode(svgText).byteLength;
       headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
-      return new Response(rendered.body as string, { status: 200, headers });
+      headers.set('Content-Length', String(svgLen));
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers });
+      }
+      return new Response(svgText, { status: 200, headers });
     }
     const pngCopy = new Uint8Array((rendered.body as Uint8Array).byteLength);
     pngCopy.set(rendered.body as Uint8Array);
+    headers.set('Content-Length', String(pngCopy.byteLength));
+    if (request.method === 'HEAD') {
+      return new Response(null, { status: 200, headers });
+    }
     return new Response(pngCopy, { status: 200, headers });
   } catch (err) {
     headers.set('Content-Type', 'application/json; charset=utf-8');
@@ -1629,19 +1736,27 @@ export default {
       return jsonResponse({ config: toPublicSiteConfig(settings) });
     }
 
-    // Public & API-keyed QR Code and 1D Barcode generator endpoints
-    if (pathname === '/api/qr' || pathname === '/api/barcode') {
+    // Public & API-keyed QR Code and 1D Barcode generator endpoints (with .png / .svg aliases)
+    if (
+      pathname === '/api/qr' ||
+      pathname === '/api/qr.png' ||
+      pathname === '/api/qr.svg' ||
+      pathname === '/api/barcode' ||
+      pathname === '/api/barcode.png' ||
+      pathname === '/api/barcode.svg'
+    ) {
       if (method === 'OPTIONS') {
         const headers = buildPublicCodeApiHeaders({ 'Access-Control-Max-Age': '86400' });
         return new Response(null, { status: 204, headers });
       }
-      if (method === 'GET') {
-        return handleWorkerCodeRender(
-          pathname === '/api/qr' ? 'qr' : 'barcode',
-          request,
-          url,
-          env
-        );
+      if (method === 'GET' || method === 'HEAD') {
+        const kind: 'qr' | 'barcode' = pathname.startsWith('/api/qr') ? 'qr' : 'barcode';
+        const forcedFormat: 'png' | 'svg' | undefined = pathname.endsWith('.png')
+          ? 'png'
+          : pathname.endsWith('.svg')
+            ? 'svg'
+            : undefined;
+        return handleWorkerCodeRender(kind, request, url, env, forcedFormat);
       }
     }
 
@@ -2596,8 +2711,7 @@ export default {
           await ensureSchema(env);
           const rows = await runD1<WorkerD1DynamicRow>(
             env,
-            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
              FROM dynamic_links WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100`,
             [user.id]
           );
@@ -2635,10 +2749,12 @@ export default {
             );
           }
 
-          const contentType: 'url' | 'pdf' = body.contentType === 'pdf' ? 'pdf' : 'url';
+          const contentType: DynamicContentType =
+            body.contentType === 'pdf' ? 'pdf' : body.contentType === 'bio' ? 'bio' : 'url';
           let pdfFileId: string | null = null;
           let pdfFileName: string | null = null;
           let pdfFileSize: number | null = null;
+          let bioJson: string | null = null;
 
           if (contentType === 'pdf') {
             if (typeof body.pdfFileId === 'string' && body.pdfFileId.trim()) {
@@ -2672,10 +2788,23 @@ export default {
                   ? Math.round(body.pdfFileSize)
                   : null;
             }
+          } else if (contentType === 'bio') {
+            const sanitizedBio = sanitizeBioPageData(body.bioPage);
+            if (!sanitizedBio) {
+              return jsonResponse(
+                { error: 'Isi minimal nama halaman atau satu tautan/menu untuk Halaman Bio Dinamis.' },
+                400
+              );
+            }
+            bioJson = JSON.stringify(sanitizedBio);
           }
 
           const rawTarget =
-            contentType === 'pdf' && pdfFileId ? `/api/pdf-files/${pdfFileId}` : body.targetUrl;
+            contentType === 'bio'
+              ? `bio://${slug}`
+              : contentType === 'pdf' && pdfFileId
+                ? `/api/pdf-files/${pdfFileId}`
+                : body.targetUrl;
           const validTargetUrl = workerValidateTargetUrl(rawTarget, contentType);
           if (!validTargetUrl) {
             return jsonResponse(
@@ -2689,6 +2818,23 @@ export default {
             );
           }
 
+          let passwordHash: string | null | undefined = undefined;
+          if (body.clearPassword === true) {
+            passwordHash = null;
+          } else if (typeof body.password === 'string' && body.password.trim()) {
+            const trimmedPin = body.password.trim();
+            if (trimmedPin.length < 4 || trimmedPin.length > 32) {
+              return jsonResponse(
+                { error: 'PIN / kata sandi QR harus 4 hingga 32 karakter.' },
+                400
+              );
+            }
+            passwordHash = await hashDynamicPin(trimmedPin);
+          }
+
+          const expiresAt = sanitizeExpiresAt(body.expiresAt);
+          const maxScans = sanitizeMaxScans(body.maxScans);
+
           const title =
             typeof body.title === 'string' && body.title.trim()
               ? body.title.trim().slice(0, 100)
@@ -2700,8 +2846,7 @@ export default {
 
           const existingRows = await runD1<WorkerD1DynamicRow>(
             env,
-            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
              FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
             [slug]
           );
@@ -2715,11 +2860,13 @@ export default {
 
           if (existing) {
             const nextActive = typeof body.active === 'boolean' ? body.active : Boolean(existing.active);
+            const nextPasswordHash =
+              passwordHash === undefined ? existing.password_hash : passwordHash;
             await runD1(
               env,
               `UPDATE dynamic_links
                SET title = ?, content_type = ?, target_url = ?, pdf_file_id = ?, pdf_file_name = ?, pdf_file_size = ?,
-                   note = ?, active = ?, updated_at = ?
+                   bio_json = ?, password_hash = ?, expires_at = ?, max_scans = ?, note = ?, active = ?, updated_at = ?
                WHERE id = ? AND user_id = ?`,
               [
                 title,
@@ -2728,6 +2875,10 @@ export default {
                 pdfFileId,
                 pdfFileName,
                 pdfFileSize,
+                bioJson,
+                nextPasswordHash,
+                expiresAt,
+                maxScans,
                 note,
                 nextActive ? 1 : 0,
                 now,
@@ -2744,6 +2895,10 @@ export default {
                 pdf_file_id: pdfFileId,
                 pdf_file_name: pdfFileName,
                 pdf_file_size: pdfFileSize,
+                bio_json: bioJson,
+                password_hash: nextPasswordHash,
+                expires_at: expiresAt,
+                max_scans: maxScans,
                 note,
                 active: nextActive ? 1 : 0,
                 updated_at: now,
@@ -2753,12 +2908,13 @@ export default {
 
           const newId = `dyn_${crypto.randomUUID()}`;
           const nextActive = typeof body.active === 'boolean' ? body.active : true;
+          const nextPasswordHash = passwordHash ?? null;
           await runD1(
             env,
             `INSERT INTO dynamic_links
               (id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-               note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL)`,
+               bio_json, password_hash, expires_at, max_scans, note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL)`,
             [
               newId,
               user.id,
@@ -2769,6 +2925,10 @@ export default {
               pdfFileId,
               pdfFileName,
               pdfFileSize,
+              bioJson,
+              nextPasswordHash,
+              expiresAt,
+              maxScans,
               note,
               nextActive ? 1 : 0,
               now,
@@ -2786,6 +2946,10 @@ export default {
               pdfFileId,
               pdfFileName,
               pdfFileSize,
+              bioPage: parseStoredBioJson(bioJson),
+              hasPassword: Boolean(nextPasswordHash),
+              expiresAt,
+              maxScans,
               note,
               active: nextActive,
               scanCount: 0,
@@ -2796,6 +2960,74 @@ export default {
               lastViewedAt: null,
             },
           });
+        }
+
+        if (
+          method === 'GET' &&
+          pathname.startsWith('/api/dynamic-links/') &&
+          pathname.endsWith('/analytics')
+        ) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse({ error: 'Masuk akun untuk melihat analitik QR Dinamis.' }, 401);
+          }
+          const id = decodeURIComponent(
+            pathname.slice('/api/dynamic-links/'.length, -'/analytics'.length)
+          );
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
+             FROM dynamic_links WHERE id = ? AND user_id = ? LIMIT 1`,
+            [id, user.id]
+          );
+          const record = rows[0];
+          if (!record) {
+            return jsonResponse(
+              { error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' },
+              404
+            );
+          }
+          const days = url.searchParams.get('days') === '7' ? 7 : 30;
+          const cutoffIso = new Date(Date.now() - days * 86_400_000).toISOString();
+          const evRows = await runD1<{
+            id: string;
+            link_id: string;
+            event_type: string;
+            device_type: string;
+            os: string;
+            browser: string;
+            created_at: string;
+          }>(
+            env,
+            `SELECT id, link_id, event_type, device_type, os, browser, created_at
+             FROM dynamic_link_events
+             WHERE link_id = ? AND created_at >= ?
+             ORDER BY created_at DESC LIMIT 3000`,
+            [record.id, cutoffIso]
+          );
+          const events: DynamicLinkEventRecord[] = evRows.map((row) => ({
+            id: row.id,
+            linkId: row.link_id,
+            eventType: row.event_type === 'view' ? 'view' : 'scan',
+            deviceType:
+              row.device_type === 'mobile' || row.device_type === 'tablet'
+                ? row.device_type
+                : 'desktop',
+            os: row.os || 'Lainnya',
+            browser: row.browser || 'Lainnya',
+            createdAt: row.created_at,
+          }));
+          const report = buildDynamicAnalyticsReport({
+            linkId: record.id,
+            slug: record.slug,
+            title: record.title,
+            totalScans: Number(record.scan_count) || 0,
+            totalViews: Number(record.view_count) || 0,
+            days,
+            events,
+          });
+          return jsonResponse({ report });
         }
 
         if (
@@ -2813,8 +3045,7 @@ export default {
           await ensureSchema(env);
           const rows = await runD1<WorkerD1DynamicRow>(
             env,
-            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
              FROM dynamic_links WHERE LOWER(slug) = ? AND user_id = ? LIMIT 1`,
             [slug, user.id]
           );
@@ -2840,6 +3071,63 @@ export default {
         if (
           method === 'POST' &&
           pathname.startsWith('/api/dynamic-links/public/') &&
+          pathname.endsWith('/unlock')
+        ) {
+          const rawSlug = decodeURIComponent(
+            pathname.slice('/api/dynamic-links/public/'.length, -'/unlock'.length)
+          );
+          const slug = workerSanitizeSlug(rawSlug);
+          if (!slug) return jsonResponse({ error: 'Slug tidak valid.' }, 400);
+          const body = await readJsonBody(request);
+          const pin = typeof body.password === 'string' ? body.password.trim() : '';
+          if (!pin || pin.length > 64) {
+            return jsonResponse({ error: 'Masukkan PIN / kata sandi terlebih dahulu.' }, 400);
+          }
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
+             FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
+            [slug]
+          );
+          const record = rows[0];
+          if (!record) return jsonResponse({ error: 'QR Dinamis tidak ditemukan.' }, 404);
+          const availability = evaluateDynamicLinkAvailability({
+            active: Boolean(record.active),
+            expiresAt: record.expires_at ?? null,
+            maxScans: record.max_scans != null ? Number(record.max_scans) : null,
+            scanCount: Number(record.scan_count) || 0,
+          });
+          if (!availability.available) {
+            return jsonResponse(
+              {
+                error:
+                  availability.unavailableReason === 'expired'
+                    ? 'QR Dinamis ini sudah melewati masa berlaku.'
+                    : availability.unavailableReason === 'limit_reached'
+                      ? 'Batas maksimal pemindaian QR ini telah tercapai.'
+                      : 'QR Dinamis ini sedang dijeda oleh pembuatnya.',
+              },
+              403
+            );
+          }
+          if (record.password_hash) {
+            const ok = await verifyDynamicPin(pin, record.password_hash);
+            if (!ok) {
+              return jsonResponse(
+                { error: 'PIN / kata sandi salah. Silakan coba lagi.' },
+                403
+              );
+            }
+          }
+          const sessionUser = await resolveSessionUser(request, env);
+          const isOwner = Boolean(sessionUser && sessionUser.id === record.user_id);
+          return jsonResponse({ link: mapWorkerDynamicPublicDto(record, isOwner, true) });
+        }
+
+        if (
+          method === 'POST' &&
+          pathname.startsWith('/api/dynamic-links/public/') &&
           pathname.endsWith('/track')
         ) {
           const rawSlug = decodeURIComponent(
@@ -2855,17 +3143,48 @@ export default {
           await ensureSchema(env);
           const rows = await runD1<WorkerD1DynamicRow>(
             env,
-            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
              FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
             [slug]
           );
           const existing = rows[0];
-          if (!existing || !existing.active) {
+          if (!existing) {
             return jsonResponse({ ok: false });
           }
 
+          const availability = evaluateDynamicLinkAvailability({
+            active: Boolean(existing.active),
+            expiresAt: existing.expires_at ?? null,
+            maxScans: existing.max_scans != null ? Number(existing.max_scans) : null,
+            scanCount: Number(existing.scan_count) || 0,
+          });
+          if (!availability.available) {
+            if (
+              availability.unavailableReason === 'paused' ||
+              availability.unavailableReason === 'expired' ||
+              (event === 'scan' && availability.unavailableReason === 'limit_reached')
+            ) {
+              return jsonResponse({ ok: false });
+            }
+          }
+
           const now = new Date().toISOString();
+          const uaMeta = parseUserAgentSummary(request.headers.get('user-agent'));
+          await runD1(
+            env,
+            `INSERT INTO dynamic_link_events (id, link_id, event_type, device_type, os, browser, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+              `ev_${crypto.randomUUID()}`,
+              existing.id,
+              event,
+              uaMeta.deviceType,
+              uaMeta.os,
+              uaMeta.browser,
+              now,
+            ]
+          );
+
           let nextScan = Number(existing.scan_count) || 0;
           let nextView = Number(existing.view_count) || 0;
           let nextLastScan = existing.last_scanned_at ?? null;
@@ -2912,8 +3231,7 @@ export default {
           await ensureSchema(env);
           const rows = await runD1<WorkerD1DynamicRow>(
             env,
-            `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-                    note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
              FROM dynamic_links WHERE LOWER(slug) = ? LIMIT 1`,
             [slug]
           );
@@ -2923,7 +3241,7 @@ export default {
           }
           const sessionUser = await resolveSessionUser(request, env);
           const isOwner = Boolean(sessionUser && sessionUser.id === record.user_id);
-          return jsonResponse({ link: mapWorkerDynamicPublicDto(record, isOwner) });
+          return jsonResponse({ link: mapWorkerDynamicPublicDto(record, isOwner, false) });
         }
 
         if (method === 'DELETE' && pathname.startsWith('/api/dynamic-links/')) {
@@ -2943,6 +3261,7 @@ export default {
               404
             );
           }
+          await runD1(env, 'DELETE FROM dynamic_link_events WHERE link_id = ?', [id]);
           await runD1(env, 'DELETE FROM dynamic_links WHERE id = ? AND user_id = ?', [id, user.id]);
           return jsonResponse({ ok: true });
         }
@@ -3045,6 +3364,79 @@ export default {
               };
             }),
           });
+        }
+
+        if (method === 'GET' && pathname === '/api/admin/api-keys') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengakses daftar API Key.' }, 403);
+          }
+          await ensureSchema(env);
+          const rows = await runD1<{
+            id: string;
+            user_id: string;
+            user_email: string | null;
+            user_name: string | null;
+            name: string;
+            key_prefix: string;
+            request_count: number | null;
+            last_used_at: string | null;
+            created_at: string;
+          }>(
+            env,
+            `SELECT k.id, k.user_id, u.email AS user_email, u.name AS user_name,
+                    k.name, k.key_prefix, k.request_count, k.last_used_at, k.created_at
+             FROM api_keys k
+             LEFT JOIN users u ON u.id = k.user_id
+             WHERE k.revoked_at IS NULL
+             ORDER BY k.created_at DESC
+             LIMIT 200`
+          );
+          const keys = rows.map((row) => ({
+            id: row.id,
+            userId: row.user_id,
+            userEmail: row.user_email || '-',
+            userName: row.user_name || 'Pengguna',
+            name: row.name,
+            keyPrefix: row.key_prefix,
+            requestCount: Number(row.request_count) || 0,
+            lastUsedAt: row.last_used_at ?? null,
+            createdAt: row.created_at,
+          }));
+          const totalRequests = keys.reduce((sum, item) => sum + item.requestCount, 0);
+          return jsonResponse({
+            totalActiveKeys: keys.length,
+            totalRequests,
+            keys,
+          });
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/admin/api-keys/')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mencabut API Key ini.' }, 403);
+          }
+          const keyId = decodeURIComponent(pathname.slice('/api/admin/api-keys/'.length));
+          if (!keyId) {
+            return jsonResponse({ error: 'ID API Key tidak valid.' }, 400);
+          }
+          await ensureSchema(env);
+          const rows = await runD1<{ id: string }>(
+            env,
+            'SELECT id FROM api_keys WHERE id = ? AND revoked_at IS NULL LIMIT 1',
+            [keyId]
+          );
+          if (!rows[0]) {
+            return jsonResponse({ error: 'API Key tidak ditemukan atau sudah dicabut.' }, 404);
+          }
+          await runD1(
+            env,
+            'UPDATE api_keys SET revoked_at = ? WHERE id = ?',
+            [new Date().toISOString(), keyId]
+          );
+          return jsonResponse({ ok: true });
         }
 
         if (method === 'PATCH' && pathname.startsWith('/api/admin/users/') && pathname.endsWith('/role')) {
@@ -3200,27 +3592,36 @@ export default {
             );
           }
           await ensureSchema(env);
-          const rows = await runD1<WorkerD1ApiKeyRow>(
-            env,
-            `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
-             FROM api_keys
-             WHERE user_id = ? AND revoked_at IS NULL
-             ORDER BY created_at DESC
-             LIMIT 20`,
-            [user.id]
-          );
+          const [settings, rows] = await Promise.all([
+            loadSiteSettings(env),
+            runD1<WorkerD1ApiKeyRow>(
+              env,
+              `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+               FROM api_keys
+               WHERE user_id = ? AND revoked_at IS NULL
+               ORDER BY created_at DESC
+               LIMIT 100`,
+              [user.id]
+            ),
+          ]);
           const publicUser = toPublicUser(env, user);
           const isPremium = publicUser.isPremiumActive || publicUser.role === 'admin';
+          const maxActiveKeys = isPremium
+            ? settings.apiMaxKeysPerPremium
+            : settings.apiMaxKeysPerUser;
           return jsonResponse({
             keys: rows.map(mapWorkerApiKeyDto),
             limits: {
-              maxActiveKeys: WORKER_MAX_API_KEYS,
-              publicPerMin: WORKER_CODE_API_PUBLIC_LIMIT,
-              userPerMin: WORKER_CODE_API_USER_LIMIT,
-              premiumPerMin: WORKER_CODE_API_PREMIUM_LIMIT,
+              apiEnabled: settings.apiEnabled,
+              apiPublicEnabled: settings.apiPublicEnabled,
+              apiAllowKeyCreation: settings.apiAllowKeyCreation,
+              maxActiveKeys,
+              publicPerMin: settings.apiPublicLimitPerMin,
+              userPerMin: settings.apiUserLimitPerMin,
+              premiumPerMin: settings.apiPremiumLimitPerMin,
               currentTierPerMin: isPremium
-                ? WORKER_CODE_API_PREMIUM_LIMIT
-                : WORKER_CODE_API_USER_LIMIT,
+                ? settings.apiPremiumLimitPerMin
+                : settings.apiUserLimitPerMin,
               currentTier: isPremium ? 'premium' : 'user',
             },
           });
@@ -3234,16 +3635,45 @@ export default {
               401
             );
           }
+          const settings = await loadSiteSettings(env);
+          if (!settings.apiEnabled) {
+            return jsonResponse(
+              { error: 'Layanan API sedang dinonaktifkan sementara oleh Administrator.' },
+              503
+            );
+          }
+          if (!settings.apiAllowKeyCreation) {
+            return jsonResponse(
+              { error: 'Pembuatan API Key baru sedang ditutup sementara oleh Administrator.' },
+              403
+            );
+          }
+          const publicUser = toPublicUser(env, user);
+          const isPremium = publicUser.isPremiumActive || publicUser.role === 'admin';
+          const maxAllowed = isPremium
+            ? settings.apiMaxKeysPerPremium
+            : settings.apiMaxKeysPerUser;
+
+          if (maxAllowed <= 0) {
+            return jsonResponse(
+              {
+                error:
+                  'Batas pembuatan API Key untuk paket akun Anda saat ini diatur ke 0 oleh Administrator.',
+              },
+              403
+            );
+          }
+
           await ensureSchema(env);
           const existing = await runD1<{ id: string }>(
             env,
             'SELECT id FROM api_keys WHERE user_id = ? AND revoked_at IS NULL',
             [user.id]
           );
-          if (existing.length >= WORKER_MAX_API_KEYS) {
+          if (existing.length >= maxAllowed) {
             return jsonResponse(
               {
-                error: `Maksimal ${WORKER_MAX_API_KEYS} API Key aktif per akun. Cabut salah satu kunci lama terlebih dahulu.`,
+                error: `Maksimal ${maxAllowed} API Key aktif untuk akun Anda. Cabut salah satu kunci lama terlebih dahulu.`,
               },
               400
             );

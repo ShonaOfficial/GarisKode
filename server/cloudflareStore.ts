@@ -10,6 +10,11 @@ import {
   DEFAULT_SITE_SETTINGS,
   type SiteSettingsRecord,
 } from './siteSettingsHelpers.ts';
+import {
+  evaluateDynamicLinkAvailability,
+  type DynamicContentType,
+  type DynamicLinkEventRecord,
+} from './dynamicQrHelpers.ts';
 
 export type UserRole = 'admin' | 'user';
 
@@ -80,11 +85,15 @@ export interface StoredDynamicLinkRecord {
   userId: string;
   slug: string;
   title: string;
-  contentType: 'url' | 'pdf';
+  contentType: DynamicContentType;
   targetUrl: string;
   pdfFileId: string | null;
   pdfFileName: string | null;
   pdfFileSize: number | null;
+  bioJson: string | null;
+  passwordHash: string | null;
+  expiresAt: string | null;
+  maxScans: number | null;
   note: string;
   active: boolean;
   scanCount: number;
@@ -121,6 +130,7 @@ interface LocalStoreSchema {
   notifications: StoredNotificationRecord[];
   savedBarcodes: StoredBarcodeRecord[];
   dynamicLinks: StoredDynamicLinkRecord[];
+  dynamicLinkEvents?: DynamicLinkEventRecord[];
   pdfFiles?: StoredPdfFileRecord[];
   apiKeys?: StoredApiKeyRecord[];
   passwordResets?: StoredPasswordResetRecord[];
@@ -421,6 +431,10 @@ async function ensureD1Schema(): Promise<void> {
           pdf_file_id TEXT,
           pdf_file_name TEXT,
           pdf_file_size INTEGER,
+          bio_json TEXT,
+          password_hash TEXT,
+          expires_at TEXT,
+          max_scans INTEGER,
           note TEXT NOT NULL DEFAULT '',
           active INTEGER NOT NULL DEFAULT 1,
           scan_count INTEGER NOT NULL DEFAULT 0,
@@ -437,6 +451,10 @@ async function ensureD1Schema(): Promise<void> {
         `ALTER TABLE dynamic_links ADD COLUMN pdf_file_id TEXT`,
         `ALTER TABLE dynamic_links ADD COLUMN pdf_file_name TEXT`,
         `ALTER TABLE dynamic_links ADD COLUMN pdf_file_size INTEGER`,
+        `ALTER TABLE dynamic_links ADD COLUMN bio_json TEXT`,
+        `ALTER TABLE dynamic_links ADD COLUMN password_hash TEXT`,
+        `ALTER TABLE dynamic_links ADD COLUMN expires_at TEXT`,
+        `ALTER TABLE dynamic_links ADD COLUMN max_scans INTEGER`,
         `ALTER TABLE dynamic_links ADD COLUMN view_count INTEGER NOT NULL DEFAULT 0`,
         `ALTER TABLE dynamic_links ADD COLUMN last_viewed_at TEXT`,
       ]) {
@@ -451,6 +469,20 @@ async function ensureD1Schema(): Promise<void> {
       }
       await executeD1Query(
         'CREATE INDEX IF NOT EXISTS idx_dynamic_links_slug ON dynamic_links(slug)'
+      );
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS dynamic_link_events (
+          id TEXT PRIMARY KEY,
+          link_id TEXT NOT NULL,
+          event_type TEXT NOT NULL,
+          device_type TEXT NOT NULL DEFAULT 'desktop',
+          os TEXT NOT NULL DEFAULT 'Lainnya',
+          browser TEXT NOT NULL DEFAULT 'Lainnya',
+          created_at TEXT NOT NULL
+        )
+      `);
+      await executeD1Query(
+        'CREATE INDEX IF NOT EXISTS idx_dynamic_events_link_created ON dynamic_link_events(link_id, created_at DESC)'
       );
       await executeD1Query(`
         CREATE TABLE IF NOT EXISTS pdf_files (
@@ -1534,6 +1566,10 @@ interface D1DynamicLinkRow {
   pdf_file_id: string | null;
   pdf_file_name: string | null;
   pdf_file_size: number | null;
+  bio_json: string | null;
+  password_hash: string | null;
+  expires_at: string | null;
+  max_scans: number | null;
   note: string | null;
   active: number;
   scan_count: number | null;
@@ -1544,17 +1580,41 @@ interface D1DynamicLinkRow {
   last_viewed_at: string | null;
 }
 
-function normalizeDynamicRecord(row: Partial<StoredDynamicLinkRecord> & { id: string; userId: string; slug: string }): StoredDynamicLinkRecord {
+interface D1DynamicEventRow {
+  id: string;
+  link_id: string;
+  event_type: string;
+  device_type: string;
+  os: string;
+  browser: string;
+  created_at: string;
+}
+
+const DYNAMIC_LINK_COLUMNS = `id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
+  bio_json, password_hash, expires_at, max_scans, note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at`;
+
+function normalizeContentType(raw: string | null | undefined): DynamicContentType {
+  if (raw === 'pdf' || raw === 'bio') return raw;
+  return 'url';
+}
+
+function normalizeDynamicRecord(
+  row: Partial<StoredDynamicLinkRecord> & { id: string; userId: string; slug: string }
+): StoredDynamicLinkRecord {
   return {
     id: row.id,
     userId: row.userId,
     slug: row.slug,
     title: row.title || `Tautan ${row.slug}`,
-    contentType: row.contentType === 'pdf' ? 'pdf' : 'url',
+    contentType: normalizeContentType(row.contentType),
     targetUrl: row.targetUrl || '',
     pdfFileId: row.pdfFileId ?? null,
     pdfFileName: row.pdfFileName ?? null,
     pdfFileSize: typeof row.pdfFileSize === 'number' ? row.pdfFileSize : null,
+    bioJson: typeof row.bioJson === 'string' ? row.bioJson : null,
+    passwordHash: typeof row.passwordHash === 'string' ? row.passwordHash : null,
+    expiresAt: typeof row.expiresAt === 'string' ? row.expiresAt : null,
+    maxScans: typeof row.maxScans === 'number' && row.maxScans > 0 ? row.maxScans : null,
     note: row.note ?? '',
     active: row.active !== false,
     scanCount: Number(row.scanCount) || 0,
@@ -1572,11 +1632,15 @@ function mapD1DynamicLink(row: D1DynamicLinkRow): StoredDynamicLinkRecord {
     userId: row.user_id,
     slug: row.slug,
     title: row.title,
-    contentType: row.content_type === 'pdf' ? 'pdf' : 'url',
+    contentType: normalizeContentType(row.content_type),
     targetUrl: row.target_url,
     pdfFileId: row.pdf_file_id ?? null,
     pdfFileName: row.pdf_file_name ?? null,
     pdfFileSize: row.pdf_file_size != null ? Number(row.pdf_file_size) : null,
+    bioJson: row.bio_json ?? null,
+    passwordHash: row.password_hash ?? null,
+    expiresAt: row.expires_at ?? null,
+    maxScans: row.max_scans != null && Number(row.max_scans) > 0 ? Number(row.max_scans) : null,
     note: row.note ?? '',
     active: Boolean(row.active),
     scanCount: Number(row.scan_count) || 0,
@@ -1592,8 +1656,7 @@ export async function listUserDynamicLinks(userId: string): Promise<StoredDynami
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1DynamicLinkRow>(
-      `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-              note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+      `SELECT ${DYNAMIC_LINK_COLUMNS}
        FROM dynamic_links
        WHERE user_id = ?
        ORDER BY updated_at DESC
@@ -1618,8 +1681,7 @@ export async function findDynamicLinkBySlug(slug: string): Promise<StoredDynamic
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1DynamicLinkRow>(
-      `SELECT id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-              note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at
+      `SELECT ${DYNAMIC_LINK_COLUMNS}
        FROM dynamic_links
        WHERE LOWER(slug) = ?
        LIMIT 1`,
@@ -1633,16 +1695,41 @@ export async function findDynamicLinkBySlug(slug: string): Promise<StoredDynamic
   return match ? normalizeDynamicRecord(match) : null;
 }
 
+export async function findDynamicLinkById(id: string): Promise<StoredDynamicLinkRecord | null> {
+  const clean = id.trim();
+  if (!clean) return null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1DynamicLinkRow>(
+      `SELECT ${DYNAMIC_LINK_COLUMNS}
+       FROM dynamic_links
+       WHERE id = ?
+       LIMIT 1`,
+      [clean]
+    );
+    return rows[0] ? mapD1DynamicLink(rows[0]) : null;
+  }
+
+  const store = readLocalStore();
+  const match = store.dynamicLinks.find((item) => item.id === clean);
+  return match ? normalizeDynamicRecord(match) : null;
+}
+
 export async function upsertUserDynamicLink(
   userId: string,
   input: {
     slug: string;
     title: string;
-    contentType: 'url' | 'pdf';
+    contentType: DynamicContentType;
     targetUrl: string;
     pdfFileId: string | null;
     pdfFileName: string | null;
     pdfFileSize: number | null;
+    bioJson: string | null;
+    passwordHash?: string | null;
+    expiresAt: string | null;
+    maxScans: number | null;
     note: string;
     active?: boolean;
   }
@@ -1660,6 +1747,8 @@ export async function upsertUserDynamicLink(
   }
 
   if (existing) {
+    const nextPasswordHash =
+      input.passwordHash === undefined ? existing.passwordHash : input.passwordHash;
     const updated: StoredDynamicLinkRecord = {
       ...existing,
       title: input.title,
@@ -1668,6 +1757,10 @@ export async function upsertUserDynamicLink(
       pdfFileId: input.pdfFileId,
       pdfFileName: input.pdfFileName,
       pdfFileSize: input.pdfFileSize,
+      bioJson: input.bioJson,
+      passwordHash: nextPasswordHash,
+      expiresAt: input.expiresAt,
+      maxScans: input.maxScans,
       note: input.note,
       active: input.active ?? existing.active,
       updatedAt: now,
@@ -1678,7 +1771,7 @@ export async function upsertUserDynamicLink(
       await executeD1Query(
         `UPDATE dynamic_links
          SET title = ?, content_type = ?, target_url = ?, pdf_file_id = ?, pdf_file_name = ?, pdf_file_size = ?,
-             note = ?, active = ?, updated_at = ?
+             bio_json = ?, password_hash = ?, expires_at = ?, max_scans = ?, note = ?, active = ?, updated_at = ?
          WHERE id = ? AND user_id = ?`,
         [
           updated.title,
@@ -1687,6 +1780,10 @@ export async function upsertUserDynamicLink(
           updated.pdfFileId,
           updated.pdfFileName,
           updated.pdfFileSize,
+          updated.bioJson,
+          updated.passwordHash,
+          updated.expiresAt,
+          updated.maxScans,
           updated.note,
           updated.active ? 1 : 0,
           updated.updatedAt,
@@ -1715,6 +1812,10 @@ export async function upsertUserDynamicLink(
     pdfFileId: input.pdfFileId,
     pdfFileName: input.pdfFileName,
     pdfFileSize: input.pdfFileSize,
+    bioJson: input.bioJson,
+    passwordHash: input.passwordHash ?? null,
+    expiresAt: input.expiresAt,
+    maxScans: input.maxScans,
     note: input.note,
     active: input.active ?? true,
     scanCount: 0,
@@ -1730,8 +1831,8 @@ export async function upsertUserDynamicLink(
     await executeD1Query(
       `INSERT INTO dynamic_links
         (id, user_id, slug, title, content_type, target_url, pdf_file_id, pdf_file_name, pdf_file_size,
-         note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL)`,
+         bio_json, password_hash, expires_at, max_scans, note, active, scan_count, view_count, created_at, updated_at, last_scanned_at, last_viewed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL, NULL)`,
       [
         created.id,
         created.userId,
@@ -1742,6 +1843,10 @@ export async function upsertUserDynamicLink(
         created.pdfFileId,
         created.pdfFileName,
         created.pdfFileSize,
+        created.bioJson,
+        created.passwordHash,
+        created.expiresAt,
+        created.maxScans,
         created.note,
         created.active ? 1 : 0,
         created.createdAt,
@@ -1798,6 +1903,7 @@ export async function deleteUserDynamicLink(userId: string, id: string): Promise
       [id, userId]
     );
     if (!rows[0]) return false;
+    await executeD1Query('DELETE FROM dynamic_link_events WHERE link_id = ?', [id]);
     await executeD1Query('DELETE FROM dynamic_links WHERE id = ? AND user_id = ?', [id, userId]);
     return true;
   }
@@ -1808,21 +1914,59 @@ export async function deleteUserDynamicLink(userId: string, id: string): Promise
     (item) => !(item.id === id && item.userId === userId)
   );
   if (store.dynamicLinks.length === before) return false;
+  if (Array.isArray(store.dynamicLinkEvents)) {
+    store.dynamicLinkEvents = store.dynamicLinkEvents.filter((ev) => ev.linkId !== id);
+  }
   writeLocalStore(store);
   return true;
 }
 
 export async function trackDynamicLinkEvent(
   slug: string,
-  event: 'scan' | 'view'
+  event: 'scan' | 'view',
+  meta?: { deviceType: 'mobile' | 'tablet' | 'desktop'; os: string; browser: string }
 ): Promise<StoredDynamicLinkRecord | null> {
   const clean = slug.trim().toLowerCase();
   const existing = await findDynamicLinkBySlug(clean);
-  if (!existing || !existing.active) return null;
+  if (!existing) return null;
+
+  const availability = evaluateDynamicLinkAvailability(existing);
+  if (!availability.available) {
+    // Allow 'view' right after the final scan reached maxScans? No, only block if paused or expired, or if scan exceeds maxScans
+    if (availability.unavailableReason === 'paused' || availability.unavailableReason === 'expired') {
+      return null;
+    }
+    if (event === 'scan' && availability.unavailableReason === 'limit_reached') {
+      return null;
+    }
+  }
 
   const now = new Date().toISOString();
+  const eventRecord: DynamicLinkEventRecord = {
+    id: `ev_${crypto.randomUUID()}`,
+    linkId: existing.id,
+    eventType: event,
+    deviceType: meta?.deviceType ?? 'desktop',
+    os: meta?.os ?? 'Lainnya',
+    browser: meta?.browser ?? 'Lainnya',
+    createdAt: now,
+  };
+
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
+    await executeD1Query(
+      `INSERT INTO dynamic_link_events (id, link_id, event_type, device_type, os, browser, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        eventRecord.id,
+        eventRecord.linkId,
+        eventRecord.eventType,
+        eventRecord.deviceType,
+        eventRecord.os,
+        eventRecord.browser,
+        eventRecord.createdAt,
+      ]
+    );
     if (event === 'scan') {
       await executeD1Query(
         'UPDATE dynamic_links SET scan_count = COALESCE(scan_count, 0) + 1, last_scanned_at = ? WHERE id = ?',
@@ -1857,9 +2001,49 @@ export async function trackDynamicLinkEvent(
     return updatedRecord;
   });
   if (updatedRecord) {
+    const events = Array.isArray(store.dynamicLinkEvents) ? store.dynamicLinkEvents : [];
+    events.unshift(eventRecord);
+    store.dynamicLinkEvents = events.slice(0, 5000);
     writeLocalStore(store);
   }
   return updatedRecord;
+}
+
+export async function listDynamicLinkEvents(
+  linkId: string,
+  days = 30
+): Promise<DynamicLinkEventRecord[]> {
+  const cutoffIso = new Date(Date.now() - Math.max(1, days) * 86_400_000).toISOString();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1DynamicEventRow>(
+      `SELECT id, link_id, event_type, device_type, os, browser, created_at
+       FROM dynamic_link_events
+       WHERE link_id = ? AND created_at >= ?
+       ORDER BY created_at DESC
+       LIMIT 3000`,
+      [linkId, cutoffIso]
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      linkId: row.link_id,
+      eventType: row.event_type === 'view' ? 'view' : 'scan',
+      deviceType:
+        row.device_type === 'mobile' || row.device_type === 'tablet'
+          ? row.device_type
+          : 'desktop',
+      os: row.os || 'Lainnya',
+      browser: row.browser || 'Lainnya',
+      createdAt: row.created_at,
+    }));
+  }
+
+  const store = readLocalStore();
+  const events = Array.isArray(store.dynamicLinkEvents) ? store.dynamicLinkEvents : [];
+  return events
+    .filter((ev) => ev.linkId === linkId && ev.createdAt >= cutoffIso)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 3000);
 }
 
 // ---------------------------------------------------------------------------
@@ -1900,7 +2084,7 @@ export async function listUserApiKeys(userId: string): Promise<StoredApiKeyRecor
        FROM api_keys
        WHERE user_id = ? AND revoked_at IS NULL
        ORDER BY created_at DESC
-       LIMIT 20`,
+       LIMIT 100`,
       [userId]
     );
     return rows.map(mapD1ApiKey);
@@ -1910,7 +2094,7 @@ export async function listUserApiKeys(userId: string): Promise<StoredApiKeyRecor
   return (store.apiKeys ?? [])
     .filter((k) => k.userId === userId && !k.revokedAt)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    .slice(0, 20);
+    .slice(0, 100);
 }
 
 export async function createUserApiKey(input: {
@@ -2029,4 +2213,109 @@ export async function verifyAndTrackApiKeyByHash(
 
   const owner = await findUserById(matched.userId);
   return { record: matched, owner };
+}
+
+export interface AdminApiKeySummary {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  name: string;
+  keyPrefix: string;
+  requestCount: number;
+  lastUsedAt: string | null;
+  createdAt: string;
+}
+
+export async function listAllActiveApiKeysForAdmin(): Promise<{
+  totalActiveKeys: number;
+  totalRequests: number;
+  keys: AdminApiKeySummary[];
+}> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{
+      id: string;
+      user_id: string;
+      user_email: string | null;
+      user_name: string | null;
+      name: string;
+      key_prefix: string;
+      request_count: number | null;
+      last_used_at: string | null;
+      created_at: string;
+    }>(
+      `SELECT k.id, k.user_id, u.email AS user_email, u.name AS user_name,
+              k.name, k.key_prefix, k.request_count, k.last_used_at, k.created_at
+       FROM api_keys k
+       LEFT JOIN users u ON u.id = k.user_id
+       WHERE k.revoked_at IS NULL
+       ORDER BY k.created_at DESC
+       LIMIT 200`
+    );
+    const keys: AdminApiKeySummary[] = rows.map((row) => ({
+      id: row.id,
+      userId: row.user_id,
+      userEmail: row.user_email || '-',
+      userName: row.user_name || 'Pengguna',
+      name: row.name,
+      keyPrefix: row.key_prefix,
+      requestCount: Number(row.request_count) || 0,
+      lastUsedAt: row.last_used_at ?? null,
+      createdAt: row.created_at,
+    }));
+    const totalRequests = keys.reduce((sum, item) => sum + item.requestCount, 0);
+    return { totalActiveKeys: keys.length, totalRequests, keys };
+  }
+
+  const store = readLocalStore();
+  const userMap = new Map(store.users.map((u) => [u.id, u]));
+  const active = (store.apiKeys ?? [])
+    .filter((k) => !k.revokedAt)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 200);
+  const keys: AdminApiKeySummary[] = active.map((k) => {
+    const owner = userMap.get(k.userId);
+    return {
+      id: k.id,
+      userId: k.userId,
+      userEmail: owner?.email || '-',
+      userName: owner?.name || 'Pengguna',
+      name: k.name,
+      keyPrefix: k.keyPrefix,
+      requestCount: Number(k.requestCount) || 0,
+      lastUsedAt: k.lastUsedAt ?? null,
+      createdAt: k.createdAt,
+    };
+  });
+  const totalRequests = keys.reduce((sum, item) => sum + item.requestCount, 0);
+  return { totalActiveKeys: keys.length, totalRequests, keys };
+}
+
+export async function adminRevokeApiKeyById(keyId: string): Promise<boolean> {
+  const now = new Date().toISOString();
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{ id: string }>(
+      'SELECT id FROM api_keys WHERE id = ? AND revoked_at IS NULL LIMIT 1',
+      [keyId]
+    );
+    if (!rows[0]) return false;
+    await executeD1Query('UPDATE api_keys SET revoked_at = ? WHERE id = ?', [now, keyId]);
+    return true;
+  }
+
+  const store = readLocalStore();
+  let found = false;
+  store.apiKeys = (store.apiKeys ?? []).map((item) => {
+    if (item.id === keyId && !item.revokedAt) {
+      found = true;
+      return { ...item, revokedAt: now };
+    }
+    return item;
+  });
+  if (found) {
+    writeLocalStore(store);
+  }
+  return found;
 }
