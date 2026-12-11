@@ -35,6 +35,7 @@ import type {
   DynamicQrAnalyticsReport,
   DynamicQrContentType,
   DynamicQrLink,
+  FeatureKey,
 } from '../types/barcode';
 import {
   formatPdfFileSize,
@@ -49,6 +50,8 @@ interface DynamicQrPanelProps {
   links: DynamicQrLink[];
   loadingLinks: boolean;
   isSignedIn: boolean;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onOpenAccountModal: () => void;
   onRefreshLinks: () => Promise<void>;
   onChangeSlug: (nextSlug: string) => void;
@@ -158,6 +161,8 @@ export function DynamicQrPanel({
   links,
   loadingLinks,
   isSignedIn,
+  hasFeature,
+  onRequirePremium,
   onOpenAccountModal,
   onRefreshLinks,
   onChangeSlug,
@@ -169,6 +174,10 @@ export function DynamicQrPanel({
   onTestDynamicScan,
   onNotify,
 }: DynamicQrPanelProps) {
+  const canPdfUpload = hasFeature('qr_pdf_upload');
+  const canBio = hasFeature('dynamic_qr_bio');
+  const canSecurity = hasFeature('dynamic_qr_security');
+  const canAnalytics = hasFeature('dynamic_qr_analytics');
   const cleanSlug = sanitizeSlug(slug);
   const activeRecord = links.find((item) => item.slug.toLowerCase() === cleanSlug);
 
@@ -325,6 +334,10 @@ export function DynamicQrPanel({
 
   const handleUploadDynamicPdf = async (file: File | null | undefined) => {
     if (!file) return;
+    if (!canPdfUpload) {
+      onRequirePremium('qr_pdf_upload');
+      return;
+    }
     setIsUploadingPdf(true);
     try {
       const uploaded = await uploadPdfFile(file);
@@ -359,17 +372,32 @@ export function DynamicQrPanel({
       return;
     }
     if (contentTypeDraft === 'pdf') {
+      if (!canPdfUpload) {
+        onRequirePremium('qr_pdf_upload');
+        return;
+      }
       if (!pdfFileIdDraft && !targetDraft.trim()) {
         onNotify('Unggah berkas PDF atau masukkan URL PDF terlebih dahulu.', 'error');
         return;
       }
     } else if (contentTypeDraft === 'bio') {
+      if (!canBio) {
+        onRequirePremium('dynamic_qr_bio');
+        return;
+      }
       if (!bioDraft.displayName.trim()) {
         onNotify('Masukkan Nama / Judul Halaman Bio terlebih dahulu.', 'error');
         return;
       }
     } else if (!targetDraft.trim()) {
       onNotify('Masukkan URL tujuan terlebih dahulu.', 'error');
+      return;
+    }
+
+    const hasSecurityPayload =
+      Boolean(pinDraft.trim()) || Boolean(expiresAtDraft.trim()) || Boolean(maxScansDraft.trim());
+    if (hasSecurityPayload && !canSecurity) {
+      onRequirePremium('dynamic_qr_security');
       return;
     }
 
@@ -582,11 +610,21 @@ export function DynamicQrPanel({
             </div>
             <button
               type="button"
-              onClick={() => setAnalyticsModalOpen(true)}
+              onClick={() => {
+                if (!canAnalytics) {
+                  onRequirePremium('dynamic_qr_analytics');
+                  return;
+                }
+                setAnalyticsModalOpen(true);
+              }}
               className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent-readable)] bg-[var(--accent-soft)] hover:opacity-85 px-2.5 py-1 rounded-lg shrink-0 cursor-pointer"
             >
-              <BarChart3 className="w-3 h-3" aria-hidden="true" />
-              <span>Grafik &amp; CSV</span>
+              {canAnalytics ? (
+                <BarChart3 className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3 h-3" aria-hidden="true" />
+              )}
+              <span>{canAnalytics ? 'Grafik & CSV' : 'Grafik & CSV · Pro'}</span>
             </button>
           </div>
 
@@ -723,26 +761,46 @@ export function DynamicQrPanel({
           </button>
           <button
             type="button"
-            onClick={() => setContentTypeDraft('pdf')}
+            onClick={() => {
+              if (!canPdfUpload) {
+                onRequirePremium('qr_pdf_upload');
+                return;
+              }
+              setContentTypeDraft('pdf');
+            }}
             className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
-              contentTypeDraft === 'pdf'
+              contentTypeDraft === 'pdf' && canPdfUpload
                 ? 'ui-seg-active'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            {canPdfUpload ? (
+              <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
             <span>PDF</span>
           </button>
           <button
             type="button"
-            onClick={() => setContentTypeDraft('bio')}
+            onClick={() => {
+              if (!canBio) {
+                onRequirePremium('dynamic_qr_bio');
+                return;
+              }
+              setContentTypeDraft('bio');
+            }}
             className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
-              contentTypeDraft === 'bio'
+              contentTypeDraft === 'bio' && canBio
                 ? 'ui-seg-active'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            {canBio ? (
+              <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
             <span>Bio / Menu</span>
           </button>
         </div>
@@ -1150,12 +1208,24 @@ export function DynamicQrPanel({
         <div className="rounded-xl border border-[var(--divider)] bg-[var(--input-bg)] overflow-hidden">
           <button
             type="button"
-            onClick={() => setShowSecurityBox((v) => !v)}
+            onClick={() => {
+              if (!canSecurity) {
+                onRequirePremium('dynamic_qr_security');
+                return;
+              }
+              setShowSecurityBox((v) => !v);
+            }}
             className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)] cursor-pointer hover:bg-[var(--accent-soft)]/40 transition-colors"
           >
             <div className="flex items-center gap-2 min-w-0">
-              <Shield className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
-              <span className="truncate">Keamanan &amp; Jadwal (PIN · Kadaluarsa · Batas Scan)</span>
+              {canSecurity ? (
+                <Shield className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                Keamanan &amp; Jadwal (PIN · Kadaluarsa · Batas Scan){!canSecurity ? ' · Pro' : ''}
+              </span>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {activeSecurityCount > 0 && (
@@ -1165,14 +1235,14 @@ export function DynamicQrPanel({
               )}
               <ChevronDown
                 className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform ${
-                  showSecurityBox ? 'rotate-180' : ''
+                  showSecurityBox && canSecurity ? 'rotate-180' : ''
                 }`}
                 aria-hidden="true"
               />
             </div>
           </button>
 
-          {showSecurityBox && (
+          {showSecurityBox && canSecurity && (
             <div className="px-3.5 pb-3.5 pt-2 border-t ui-divider space-y-3 animate-fade-in">
               {/* PIN / Password Lock */}
               <div className="space-y-1.5">
@@ -1354,6 +1424,8 @@ export function DynamicQrPanel({
           title={activeRecord.title}
           onClose={() => setAnalyticsModalOpen(false)}
           onFetchAnalytics={onFetchAnalytics}
+          hasFeature={hasFeature}
+          onRequirePremium={onRequirePremium}
           onNotify={onNotify}
         />
       )}

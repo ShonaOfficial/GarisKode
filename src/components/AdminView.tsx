@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   ALL_FREE_FEATURE_ACCESS,
+  ALL_PREMIUM_FEATURE_ACCESS,
   buildPerksFromIncludedFeatures,
   cloneDefaultPremiumPackages,
   DEFAULT_FEATURE_ACCESS,
@@ -746,6 +747,18 @@ export function AdminView({
                       onClick={() =>
                         setSettings((prev) => ({
                           ...prev,
+                          featureAccess: { ...ALL_PREMIUM_FEATURE_ACCESS },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                    >
+                      Semua Premium
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
                           featureAccess: { ...DEFAULT_FEATURE_ACCESS },
                         }))
                       }
@@ -775,7 +788,7 @@ export function AdminView({
                     type="text"
                     value={featureFilter}
                     onChange={(e) => setFeatureFilter(e.target.value)}
-                    placeholder="Cari fitur (mis. SVG, Logo, Batch, PDF, Kloning)..."
+                    placeholder="Cari fitur (mis. PNG, SVG, PDF, Cetak, QRIS, Analitik, API Key)..."
                     className="w-full pl-10 pr-3.5 py-2 text-xs sm:text-sm rounded-xl ui-input"
                   />
                 </div>
@@ -792,6 +805,10 @@ export function AdminView({
                           item.description.toLowerCase().includes(q))
                     );
                     if (groupItems.length === 0) return null;
+                    const groupPremiumCount = groupItems.filter(
+                      (item) => (settings.featureAccess[item.key] ?? item.defaultAccess) === 'premium'
+                    ).length;
+                    const groupFreeCount = groupItems.length - groupPremiumCount;
 
                     return (
                       <div key={group.id} className="space-y-2.5">
@@ -799,8 +816,8 @@ export function AdminView({
                           <h3 className="text-xs sm:text-sm font-bold text-[var(--text-primary)]">
                             {group.label}
                           </h3>
-                          <span className="text-[11px] text-[var(--text-muted)]">
-                            {group.description}
+                          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                            {groupFreeCount} Free · {groupPremiumCount} Premium — {group.description}
                           </span>
                         </div>
 

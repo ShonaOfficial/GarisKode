@@ -119,6 +119,13 @@ export function BatchView({
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const canBatchVcard = hasFeature('batch_vcard');
   const canBatchGeneral = hasFeature('batch_generator');
+  const canExportPng = hasFeature('export_png');
+  const canExportPngHd = hasFeature('export_png_hd');
+  const canExportSvg = hasFeature('export_svg');
+  const canExportPdfA4 = hasFeature('export_pdf_a4');
+  const canExportDirectPrint = hasFeature('export_direct_print');
+  const canExportZip = hasFeature('export_zip');
+  const effectivePngScale: PngScale = !canExportPngHd && pngScale > 1 ? 1 : pngScale;
   const [batchMode, setBatchMode] = useState<BatchMode>(() =>
     !canBatchVcard && canBatchGeneral ? 'general' : 'vcard'
   );
@@ -239,6 +246,18 @@ export function BatchView({
   };
 
   const handleExportZip = async () => {
+    if (!canExportZip) {
+      onRequirePremium('export_zip');
+      return;
+    }
+    if (zipFormat === 'png' && !canExportPng) {
+      onRequirePremium('export_png');
+      return;
+    }
+    if (zipFormat === 'svg' && !canExportSvg) {
+      onRequirePremium('export_svg');
+      return;
+    }
     if (validItems.length === 0) {
       onNotify('Tidak ada kode valid untuk dikemas ke ZIP.', 'error');
       return;
@@ -263,9 +282,9 @@ export function BatchView({
             manifestLines.push(`${i + 1},"${item.value.replace(/"/g, '""')}",${baseConfig.format},${name}`);
           }
         } else {
-          const blob = await renderBarcodeToPngBlob(item.config, pngScale);
+          const blob = await renderBarcodeToPngBlob(item.config, effectivePngScale);
           if (blob) {
-            const name = `${prefix}_${slug}_${pngScale}x.png`;
+            const name = `${prefix}_${slug}_${effectivePngScale}x.png`;
             folder?.file(name, blob);
             manifestLines.push(`${i + 1},"${item.value.replace(/"/g, '""')}",${baseConfig.format},${name}`);
           }
@@ -290,6 +309,14 @@ export function BatchView({
   };
 
   const handleExportPdfSheet = async (directPrint = false) => {
+    if (directPrint && !canExportDirectPrint) {
+      onRequirePremium('export_direct_print');
+      return;
+    }
+    if (!directPrint && !canExportPdfA4) {
+      onRequirePremium('export_pdf_a4');
+      return;
+    }
     if (validItems.length === 0) {
       onNotify('Tidak ada kode valid untuk diekspor ke PDF.', 'error');
       return;
@@ -326,6 +353,10 @@ export function BatchView({
   };
 
   const handleExportSvgSheet = () => {
+    if (!canExportSvg) {
+      onRequirePremium('export_svg');
+      return;
+    }
     if (validItems.length === 0) {
       onNotify('Tidak ada kode valid untuk diekspor.', 'error');
       return;
@@ -473,8 +504,12 @@ export function BatchView({
                 disabled={validItems.length === 0 || isExportingPdf}
                 className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
               >
-                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>{isExportingPdf ? 'Menyusun...' : 'PDF'}</span>
+                {canExportPdfA4 ? (
+                  <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
+                <span>{isExportingPdf ? 'Menyusun...' : canExportPdfA4 ? 'PDF' : 'PDF · Pro'}</span>
               </button>
 
               <button
@@ -483,8 +518,12 @@ export function BatchView({
                 disabled={validItems.length === 0 || isExportingPdf}
                 className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
               >
-                <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Cetak</span>
+                {canExportDirectPrint ? (
+                  <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
+                <span>{canExportDirectPrint ? 'Cetak' : 'Cetak · Pro'}</span>
               </button>
 
               <button
@@ -493,8 +532,12 @@ export function BatchView({
                 disabled={validItems.length === 0}
                 className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
               >
-                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Lembar SVG</span>
+                {canExportSvg ? (
+                  <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                )}
+                <span>{canExportSvg ? 'Lembar SVG' : 'SVG · Pro'}</span>
               </button>
 
               {/* Format toggle + Primary ZIP Download CTA */}
@@ -526,11 +569,17 @@ export function BatchView({
                   disabled={validItems.length === 0 || isExportingZip}
                   className="btn btn-sm h-10 min-h-0 px-3.5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
                 >
-                  <Archive className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {canExportZip ? (
+                    <Archive className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  )}
                   <span>
                     {isExportingZip
                       ? 'Mengemas ZIP...'
-                      : `Unduh ZIP (${validItems.length})`}
+                      : canExportZip
+                        ? `Unduh ZIP (${validItems.length})`
+                        : 'ZIP · Pro'}
                   </span>
                 </button>
               </div>
@@ -545,6 +594,8 @@ export function BatchView({
             studioConfig={baseConfig}
             pngScale={pngScale}
             onOpenConfigInStudio={onOpenConfigInStudio}
+            hasFeature={hasFeature}
+            onRequirePremium={onRequirePremium}
             onNotify={onNotify}
           />
         ) : (
@@ -735,23 +786,39 @@ export function BatchView({
                         <button
                           type="button"
                           onClick={async () => {
-                            const ok = await exportBarcodeAsPng(item.config, pngScale);
-                            if (ok) onNotify(`PNG ${item.value} diunduh.`, 'success');
+                            if (!canExportPng) {
+                              onRequirePremium('export_png');
+                              return;
+                            }
+                            const ok = await exportBarcodeAsPng(item.config, effectivePngScale);
+                            if (ok) onNotify(`PNG ${effectivePngScale}× ${item.value} diunduh.`, 'success');
                           }}
                           className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
                         >
-                          <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                          {canExportPng ? (
+                            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                          )}
                           <span>PNG</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
+                            if (!canExportSvg) {
+                              onRequirePremium('export_svg');
+                              return;
+                            }
                             const ok = exportBarcodeAsSvg(item.config);
                             if (ok) onNotify(`SVG ${item.value} diunduh.`, 'success');
                           }}
                           className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-ghost"
                         >
-                          <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          {canExportSvg ? (
+                            <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                          )}
                           <span>SVG</span>
                         </button>
                       </div>

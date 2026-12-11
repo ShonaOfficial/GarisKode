@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { ExternalLink, FileText, Loader2, Trash2, UploadCloud } from 'lucide-react';
-import type { UploadedPdfFile } from '../types/barcode';
+import { ExternalLink, FileText, Loader2, Lock, Trash2, UploadCloud } from 'lucide-react';
+import type { FeatureKey, UploadedPdfFile } from '../types/barcode';
 import {
   formatPdfFileSize,
   isSafeHttpOrPdfUrl,
@@ -17,6 +17,8 @@ interface QrTemplateBuilderProps {
   onChangeValue: (val: string) => void;
   valid: boolean;
   onRandomSample: () => void;
+  hasFeature?: (key: FeatureKey) => boolean;
+  onRequirePremium?: (key: FeatureKey) => void;
   onNotify?: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -29,8 +31,11 @@ export function QrTemplateBuilder({
   onChangeValue,
   valid,
   onRandomSample,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: QrTemplateBuilderProps) {
+  const canPdfUpload = hasFeature ? hasFeature('qr_pdf_upload') : true;
   const [presetType, setPresetType] = useState<QrPresetType>('text');
 
   // PDF helper state (Static QR)
@@ -64,6 +69,10 @@ export function QrTemplateBuilder({
 
   const handleStaticPdfSelected = async (file: File | null | undefined) => {
     if (!file) return;
+    if (!canPdfUpload) {
+      onRequirePremium?.('qr_pdf_upload');
+      return;
+    }
     setPdfError(null);
     setIsUploadingPdf(true);
     try {
@@ -123,6 +132,10 @@ export function QrTemplateBuilder({
   };
 
   const handleSwitchType = (next: QrPresetType) => {
+    if (next === 'pdf' && !canPdfUpload) {
+      onRequirePremium?.('qr_pdf_upload');
+      return;
+    }
     setPresetType(next);
     if (next === 'pdf') {
       if (uploadedPdf) {
@@ -171,20 +184,26 @@ export function QrTemplateBuilder({
             { id: 'whatsapp', label: 'WA' },
             { id: 'email', label: 'Email' },
           ] as { id: QrPresetType; label: string }[]
-        ).map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => handleSwitchType(item.id)}
-            className={`min-h-[38px] py-1.5 px-1 text-[11px] sm:text-xs font-semibold rounded-lg transition-all duration-200 cursor-pointer whitespace-nowrap truncate ${
-              presetType === item.id
-                ? 'ui-seg-active'
-                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
+        ).map((item) => {
+          const isLocked = item.id === 'pdf' && !canPdfUpload;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => handleSwitchType(item.id)}
+              className={`min-h-[38px] py-1.5 px-1 text-[11px] sm:text-xs font-semibold rounded-lg transition-all duration-200 cursor-pointer whitespace-nowrap truncate inline-flex items-center justify-center gap-1 ${
+                presetType === item.id && !isLocked
+                  ? 'ui-seg-active'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              {isLocked && (
+                <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              )}
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {presetType === 'text' && (

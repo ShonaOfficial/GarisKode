@@ -1135,16 +1135,22 @@ export function StudioDrawers({
               type="button"
               disabled={!canExport || isExportingPdf}
               onClick={() => {
-                if (!hasFeature('export_pdf_a4')) {
-                  onRequirePremium('export_pdf_a4');
+                if (!hasFeature('export_direct_print')) {
+                  onRequirePremium('export_direct_print');
                   return;
                 }
                 void onExportA4Pdf(pdfCopies, pdfCols, labelPreset, true);
               }}
               className="w-full btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-primary"
             >
-              <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Cetak Langsung</span>
+              {hasFeature('export_direct_print') ? (
+                <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {hasFeature('export_direct_print') ? 'Cetak Langsung' : 'Cetak Langsung · Pro'}
+              </span>
             </button>
           </div>
         </div>

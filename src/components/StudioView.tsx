@@ -163,16 +163,21 @@ export function StudioView({
     }
   }, [isQr, activeDrawer]);
 
+  const canQrStatic = hasFeature('studio_qr_static');
+  const canBarcode1d = hasFeature('studio_barcode_1d');
   const canColorGradient = hasFeature('studio_color_gradient');
   const canLogo = hasFeature('studio_logo');
   const canFrame = hasFeature('studio_frame');
   const canQrStyle = hasFeature('studio_qr_style');
   const canLayout1d = hasFeature('studio_layout_1d');
   const canDynamicQr = hasFeature('studio_qr_dynamic');
+  const canExportPng = hasFeature('export_png');
   const canExportSvg = hasFeature('export_svg');
   const canExportPngHd = hasFeature('export_png_hd');
   const canExportPdfA4 = hasFeature('export_pdf_a4');
+  const canExportDirectPrint = hasFeature('export_direct_print');
   const canExportZip = hasFeature('export_zip');
+  const canScannerTest = hasFeature('scanner_camera_upload');
   const canCloudHistory = !isSignedIn || hasFeature('cloud_history');
 
   const effectivePngScale: PngScale = !canExportPngHd && pngScale > 1 ? 1 : pngScale;
@@ -246,11 +251,20 @@ export function StudioView({
   );
 
   const handleSwitchMode = (targetMode: '1d' | 'qr') => {
+    if (targetMode === 'qr' && !canQrStatic && !canDynamicQr) {
+      onRequirePremium('studio_qr_static');
+      return;
+    }
+    if (targetMode === '1d' && !canBarcode1d) {
+      onRequirePremium('studio_barcode_1d');
+      return;
+    }
     if (targetMode === 'qr' && !isQr) {
       setLast1dState({ format: config.format, value: config.value });
       updateConfig({
         format: 'QRCODE',
         value: lastQrValue,
+        qrMode: !canQrStatic && canDynamicQr ? 'dynamic' : config.qrMode,
       });
     } else if (targetMode === '1d' && isQr) {
       setLastQrValue(config.value);
@@ -262,6 +276,10 @@ export function StudioView({
   };
 
   const handleFormatChange = (nextFormat: BarcodeFormat) => {
+    if (nextFormat !== 'QRCODE' && !canBarcode1d) {
+      onRequirePremium('studio_barcode_1d');
+      return;
+    }
     const sym = SYMBOLOGIES.find((s) => s.id === nextFormat);
     const nextValue = sym ? sym.sampleValue : config.value;
     if (nextFormat !== 'QRCODE') {
@@ -274,6 +292,14 @@ export function StudioView({
   };
 
   const handleGenerateRandom = () => {
+    if (isQr && !canQrStatic) {
+      onRequirePremium('studio_qr_static');
+      return;
+    }
+    if (!isQr && !canBarcode1d) {
+      onRequirePremium('studio_barcode_1d');
+      return;
+    }
     updateConfig({ value: activeSymbology.generateRandom(), qrVersion: 'auto' });
   };
 
@@ -304,6 +330,10 @@ export function StudioView({
   };
 
   const handleDownloadPng = async () => {
+    if (!canExportPng) {
+      onRequirePremium('export_png');
+      return;
+    }
     setIsExportingPng(true);
     const ok = await exportBarcodeAsPng(config, effectivePngScale);
     setIsExportingPng(false);
@@ -320,7 +350,11 @@ export function StudioView({
     preset: LabelPrintPresetId = 'a4-grid',
     directPrint = false
   ) => {
-    if (!canExportPdfA4) {
+    if (directPrint && !canExportDirectPrint) {
+      onRequirePremium('export_direct_print');
+      return;
+    }
+    if (!directPrint && !canExportPdfA4) {
       onRequirePremium('export_pdf_a4');
       return;
     }
@@ -408,6 +442,10 @@ export function StudioView({
   };
 
   const handleCopyPng = async () => {
+    if (!canExportPng) {
+      onRequirePremium('export_png');
+      return;
+    }
     const ok = await copyBarcodePngToClipboard(config, effectivePngScale);
     if (ok) {
       setCopiedType('png');
@@ -513,24 +551,32 @@ export function StudioView({
             type="button"
             onClick={() => handleSwitchMode('1d')}
             className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
-              !isQr
+              !isQr && canBarcode1d
                 ? 'ui-mode-active'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <BarcodeIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {canBarcode1d ? (
+              <BarcodeIcon className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
             <span>Barcode 1D</span>
           </button>
           <button
             type="button"
             onClick={() => handleSwitchMode('qr')}
             className={`inline-flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-3 sm:px-4 text-sm font-semibold rounded-xl transition-all duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
-              isQr
+              isQr && (canQrStatic || canDynamicQr)
                 ? 'ui-mode-active'
                 : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <QrCode className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {canQrStatic || canDynamicQr ? (
+              <QrCode className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
             <span>QR Code</span>
           </button>
         </div>
@@ -723,12 +769,22 @@ export function StudioView({
                   {renderResult.valid && (
                     <button
                       type="button"
-                      onClick={onOpenScannerTest}
+                      onClick={() => {
+                        if (!canScannerTest) {
+                          onRequirePremium('scanner_camera_upload');
+                          return;
+                        }
+                        onOpenScannerTest();
+                      }}
                       title="Uji pemindaian langsung pada desain ini"
                       className="ui-btn ui-btn-secondary min-h-[34px] px-2.5 sm:px-3 py-1 rounded-xl text-[11px] sm:text-xs font-semibold"
                     >
-                      <ScanLine className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                      <span>Uji Pindai</span>
+                      {canScannerTest ? (
+                        <ScanLine className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                      )}
+                      <span>{canScannerTest ? 'Uji Pindai' : 'Uji Pindai · Pro'}</span>
                     </button>
                   )}
                 </div>
@@ -821,14 +877,21 @@ export function StudioView({
                 >
                   <button
                     type="button"
-                    onClick={() => updateConfig({ qrMode: 'static' })}
-                    className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                      config.qrMode === 'static'
+                    onClick={() => {
+                      if (!canQrStatic) {
+                        onRequirePremium('studio_qr_static');
+                        return;
+                      }
+                      updateConfig({ qrMode: 'static' });
+                    }}
+                    className={`min-h-[38px] py-1.5 px-2 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center justify-center gap-1 ${
+                      config.qrMode === 'static' && canQrStatic
                         ? 'ui-seg-active'
                         : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                     }`}
                   >
-                    QR Statis
+                    {!canQrStatic && <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                    <span>QR Statis</span>
                   </button>
                   <button
                     type="button"
@@ -897,6 +960,8 @@ export function StudioView({
                   links={dynamicLinks}
                   loadingLinks={loadingDynamicLinks}
                   isSignedIn={isSignedIn}
+                  hasFeature={hasFeature}
+                  onRequirePremium={onRequirePremium}
                   onOpenAccountModal={onOpenAccountModal}
                   onRefreshLinks={onRefreshDynamicLinks}
                   onChangeSlug={(nextSlug) => updateConfig({ dynamicSlug: nextSlug })}
@@ -910,15 +975,51 @@ export function StudioView({
                   onTestDynamicScan={onTestDynamicScan}
                   onNotify={onNotify}
                 />
-              ) : (
+              ) : canQrStatic ? (
                 <QrTemplateBuilder
                   value={config.value}
                   onChangeValue={(val) => updateConfig({ value: val })}
                   valid={renderResult.valid}
                   onRandomSample={handleGenerateRandom}
+                  hasFeature={hasFeature}
+                  onRequirePremium={onRequirePremium}
                   onNotify={onNotify}
                 />
+              ) : (
+                <div className="ui-well rounded-2xl p-4 space-y-2.5 text-xs">
+                  <div className="flex items-center gap-2 font-bold text-[var(--text-primary)]">
+                    <Lock className="w-4 h-4 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                    <span>Generator QR Code Statis khusus paket Premium</span>
+                  </div>
+                  <p className="text-[var(--text-secondary)] leading-relaxed">
+                    Aktifkan paket Premium untuk membuat dan mengedit QR Code statis secara bebas.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRequirePremium('studio_qr_static')}
+                    className="btn btn-sm h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+                  >
+                    Buka Paket Premium
+                  </button>
+                </div>
               )}
+            </div>
+          ) : !canBarcode1d ? (
+            <div className="ui-well rounded-2xl p-4 space-y-2.5 text-xs">
+              <div className="flex items-center gap-2 font-bold text-[var(--text-primary)]">
+                <Lock className="w-4 h-4 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                <span>Generator Barcode 1D khusus paket Premium</span>
+              </div>
+              <p className="text-[var(--text-secondary)] leading-relaxed">
+                Aktifkan paket Premium untuk membuat barcode produk EAN-13, Code 128, UPC, dan simbologi 1D lainnya.
+              </p>
+              <button
+                type="button"
+                onClick={() => onRequirePremium('studio_barcode_1d')}
+                className="btn btn-sm h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+              >
+                Buka Paket Premium
+              </button>
             </div>
           ) : (
             <div className="space-y-3">
@@ -1154,13 +1255,19 @@ export function StudioView({
                 disabled={!renderResult.valid || isExportingPng}
                 className="btn h-12 min-h-0 px-4 text-sm rounded-xl ui-btn ui-btn-primary tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
               >
-                <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {canExportPng ? (
+                  <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
                 <span className="truncate">
                   {isExportingPng
                     ? 'Memproses...'
-                    : renderResult.valid && scaledWidth > 0
-                      ? `Unduh PNG (${scaledWidth}×${scaledHeight}px)`
-                      : 'Unduh PNG'}
+                    : !canExportPng
+                      ? 'Unduh PNG · Pro'
+                      : renderResult.valid && scaledWidth > 0
+                        ? `Unduh PNG (${scaledWidth}×${scaledHeight}px)`
+                        : 'Unduh PNG'}
                 </span>
               </button>
 
@@ -1258,8 +1365,10 @@ export function StudioView({
               >
                 {copiedType === 'png' ? (
                   <Check className="w-3.5 h-3.5 text-emerald-500" aria-hidden="true" />
-                ) : (
+                ) : canExportPng ? (
                   <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
                 )}
                 <span>Salin</span>
               </button>

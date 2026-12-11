@@ -125,7 +125,13 @@ export function ScannerView({
   onRequirePremium,
   onNotify,
 }: ScannerViewProps) {
+  const canScannerCameraUpload = hasFeature('scanner_camera_upload');
   const canScannerClone = hasFeature('scanner_clone');
+  const canQrisDesigner = hasFeature('qris_designer');
+  const canExportPng = hasFeature('export_png');
+  const canExportPngHd = hasFeature('export_png_hd');
+  const canExportSvg = hasFeature('export_svg');
+  const clonePngScale: 1 | 2 = canExportPngHd ? 2 : 1;
   const cameraMountId = 'gariskode-camera-region';
   const fileDecoderMountId = 'gariskode-file-decoder';
 
@@ -273,6 +279,10 @@ export function ScannerView({
 
   const startCamera = useCallback(
     async (facing: 'environment' | 'user' = cameraFacing) => {
+      if (!canScannerCameraUpload) {
+        onRequirePremium('scanner_camera_upload');
+        return;
+      }
       await stopCamera();
       const attemptId = ++startAttemptRef.current;
       setCameraError(null);
@@ -517,9 +527,11 @@ export function ScannerView({
     },
     [
       cameraFacing,
+      canScannerCameraUpload,
       captureCameraFrameCanvas,
       ensureVideoPlayback,
       onNotify,
+      onRequirePremium,
       pushScanRecord,
       releaseVideoTracks,
       stopCamera,
@@ -548,6 +560,10 @@ export function ScannerView({
 
   const analyzeUploadedFile = useCallback(
     async (file: File) => {
+      if (!canScannerCameraUpload) {
+        onRequirePremium('scanner_camera_upload');
+        return;
+      }
       setIsAnalyzingImage(true);
       try {
         const analysis = await detectAndCloneFromImage(file, fileDecoderMountId);
@@ -572,7 +588,7 @@ export function ScannerView({
         setIsAnalyzingImage(false);
       }
     },
-    [onNotify, pushScanRecord]
+    [canScannerCameraUpload, onNotify, onRequirePremium, pushScanRecord]
   );
 
   const handleUploadImageScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -585,6 +601,10 @@ export function ScannerView({
   const handleDropFile = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragOver(false);
+    if (!canScannerCameraUpload) {
+      onRequirePremium('scanner_camera_upload');
+      return;
+    }
     const file = e.dataTransfer.files?.[0];
     if (file && file.type.startsWith('image/')) {
       await analyzeUploadedFile(file);
@@ -592,6 +612,10 @@ export function ScannerView({
   };
 
   const handleDetectRawText = () => {
+    if (!canScannerCameraUpload) {
+      onRequirePremium('scanner_camera_upload');
+      return;
+    }
     const result = detectFormatFromRawText(rawDetectInput);
     if (!result) {
       onNotify('Masukkan kode angka atau teks terlebih dahulu.', 'error');
@@ -608,6 +632,10 @@ export function ScannerView({
   };
 
   const handleTestStudioDesign = useCallback(async () => {
+    if (!canScannerCameraUpload) {
+      onRequirePremium('scanner_camera_upload');
+      return;
+    }
     setIsTestingStudio(true);
     setStudioTestStatus(null);
     try {
@@ -666,7 +694,7 @@ export function ScannerView({
     } finally {
       setIsTestingStudio(false);
     }
-  }, [onNotify, pushScanRecord, studioConfig]);
+  }, [canScannerCameraUpload, onNotify, onRequirePremium, pushScanRecord, studioConfig]);
 
   useEffect(() => {
     if (autoTestStudio) {
@@ -720,11 +748,27 @@ export function ScannerView({
           <button
             type="button"
             disabled={isAnalyzingImage}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (!canScannerCameraUpload) {
+                onRequirePremium('scanner_camera_upload');
+                return;
+              }
+              fileInputRef.current?.click();
+            }}
             className="btn btn-sm h-10 min-h-0 px-3.5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
           >
-            <ImageUp className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{isAnalyzingImage ? 'Menganalisis...' : 'Unggah Foto Kode'}</span>
+            {canScannerCameraUpload ? (
+              <ImageUp className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {isAnalyzingImage
+                ? 'Menganalisis...'
+                : canScannerCameraUpload
+                  ? 'Unggah Foto Kode'
+                  : 'Unggah Foto · Pro'}
+            </span>
           </button>
 
           <button
@@ -733,8 +777,18 @@ export function ScannerView({
             onClick={handleTestStudioDesign}
             className="btn btn-sm h-10 min-h-0 px-3.5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
           >
-            <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{isTestingStudio ? 'Menguji...' : 'Uji Desain Studio'}</span>
+            {canScannerCameraUpload ? (
+              <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {isTestingStudio
+                ? 'Menguji...'
+                : canScannerCameraUpload
+                  ? 'Uji Desain Studio'
+                  : 'Uji Desain · Pro'}
+            </span>
           </button>
         </div>
       </div>
@@ -771,12 +825,22 @@ export function ScannerView({
               {detectedQris && onOpenQrisDesigner && (
                 <button
                   type="button"
-                  onClick={() => onOpenQrisDesigner(detectedQris)}
+                  onClick={() => {
+                    if (!canQrisDesigner) {
+                      onRequirePremium('qris_designer');
+                      return;
+                    }
+                    onOpenQrisDesigner(detectedQris);
+                  }}
                   className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
                 >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Desain QRIS Modern</span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  {canQrisDesigner ? (
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{canQrisDesigner ? 'Desain QRIS Modern' : 'Desain QRIS · Pro'}</span>
+                  {canQrisDesigner && <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                 </button>
               )}
               <button
@@ -786,17 +850,21 @@ export function ScannerView({
                     onRequirePremium('scanner_clone');
                     return;
                   }
-                  const ok = await exportBarcodeAsPng(activeAnalysis.clonedConfig, 2);
-                  if (ok) onNotify('PNG hasil kloning 100% berhasil diunduh.', 'success');
+                  if (!canExportPng) {
+                    onRequirePremium('export_png');
+                    return;
+                  }
+                  const ok = await exportBarcodeAsPng(activeAnalysis.clonedConfig, clonePngScale);
+                  if (ok) onNotify(`PNG ${clonePngScale}× hasil kloning 100% berhasil diunduh.`, 'success');
                 }}
                 className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
               >
-                {canScannerClone ? (
+                {canScannerClone && canExportPng ? (
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
                   <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
                 )}
-                <span>PNG 2×</span>
+                <span>{canScannerClone && canExportPng ? `PNG ${clonePngScale}×` : 'PNG · Pro'}</span>
               </button>
 
               <button
@@ -806,17 +874,21 @@ export function ScannerView({
                     onRequirePremium('scanner_clone');
                     return;
                   }
+                  if (!canExportSvg) {
+                    onRequirePremium('export_svg');
+                    return;
+                  }
                   const ok = exportBarcodeAsSvg(activeAnalysis.clonedConfig);
                   if (ok) onNotify('SVG vektor hasil kloning 100% berhasil diunduh.', 'success');
                 }}
                 className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
               >
-                {canScannerClone ? (
+                {canScannerClone && canExportSvg ? (
                   <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
                 ) : (
                   <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
                 )}
-                <span>SVG</span>
+                <span>{canScannerClone && canExportSvg ? 'SVG' : 'SVG · Pro'}</span>
               </button>
 
               <button
@@ -1001,11 +1073,27 @@ export function ScannerView({
               <button
                 type="button"
                 disabled={isAnalyzingImage}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  if (!canScannerCameraUpload) {
+                    onRequirePremium('scanner_camera_upload');
+                    return;
+                  }
+                  fileInputRef.current?.click();
+                }}
                 className="btn btn-sm h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
               >
-                <ImageUp className="w-4 h-4" aria-hidden="true" />
-                <span>{isAnalyzingImage ? 'Menganalisis Gambar...' : 'Pilih Gambar dari Galeri'}</span>
+                {canScannerCameraUpload ? (
+                  <ImageUp className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>
+                  {isAnalyzingImage
+                    ? 'Menganalisis Gambar...'
+                    : canScannerCameraUpload
+                      ? 'Pilih Gambar dari Galeri'
+                      : 'Pilih Gambar · Pro'}
+                </span>
               </button>
             </div>
           </div>
@@ -1080,8 +1168,18 @@ export function ScannerView({
                     onClick={() => startCamera(cameraFacing)}
                     className="btn btn-xs h-8 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-primary"
                   >
-                    <Camera className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{isStartingCamera ? 'Membuka...' : 'Aktifkan Kamera'}</span>
+                    {canScannerCameraUpload ? (
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isStartingCamera
+                        ? 'Membuka...'
+                        : canScannerCameraUpload
+                          ? 'Aktifkan Kamera'
+                          : 'Kamera · Pro'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -1191,8 +1289,12 @@ export function ScannerView({
                 onClick={handleTestStudioDesign}
                 className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary shrink-0"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
-                <span>{isTestingStudio ? 'Menguji...' : 'Uji'}</span>
+                {canScannerCameraUpload ? (
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                )}
+                <span>{isTestingStudio ? 'Menguji...' : canScannerCameraUpload ? 'Uji' : 'Uji · Pro'}</span>
               </button>
             </div>
 
@@ -1298,11 +1400,21 @@ export function ScannerView({
                         {itemQris && onOpenQrisDesigner && (
                           <button
                             type="button"
-                            onClick={() => onOpenQrisDesigner(itemQris)}
+                            onClick={() => {
+                              if (!canQrisDesigner) {
+                                onRequirePremium('qris_designer');
+                                return;
+                              }
+                              onOpenQrisDesigner(itemQris);
+                            }}
                             className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-primary"
                           >
-                            <Sparkles className="w-3 h-3" aria-hidden="true" />
-                            <span>Desain QRIS</span>
+                            {canQrisDesigner ? (
+                              <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            ) : (
+                              <Lock className="w-3 h-3" aria-hidden="true" />
+                            )}
+                            <span>{canQrisDesigner ? 'Desain QRIS' : 'QRIS · Pro'}</span>
                           </button>
                         )}
                         {item.analysis ? (

@@ -10,6 +10,7 @@ import {
   FileCode2,
   FileSpreadsheet,
   Image as ImageIcon,
+  Lock,
   Plus,
   Printer,
   QrCode,
@@ -18,7 +19,7 @@ import {
   Upload,
   UserPlus,
 } from 'lucide-react';
-import type { BarcodeConfig, PngScale } from '../types/barcode';
+import type { BarcodeConfig, FeatureKey, PngScale } from '../types/barcode';
 import {
   exportBarcodeAsPng,
   exportBarcodeAsSvg,
@@ -45,6 +46,8 @@ interface VCardBatchWorkspaceProps {
   studioConfig: BarcodeConfig;
   pngScale: PngScale;
   onOpenConfigInStudio: (config: BarcodeConfig) => void;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -63,8 +66,17 @@ export function VCardBatchWorkspace({
   studioConfig,
   pngScale,
   onOpenConfigInStudio,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: VCardBatchWorkspaceProps) {
+  const canBatchVcard = hasFeature('batch_vcard');
+  const canExportPng = hasFeature('export_png');
+  const canExportPngHd = hasFeature('export_png_hd');
+  const canExportSvg = hasFeature('export_svg');
+  const canExportPdfA4 = hasFeature('export_pdf_a4');
+  const canExportZip = hasFeature('export_zip');
+  const effectivePngScale: PngScale = !canExportPngHd && pngScale > 1 ? 1 : pngScale;
   const csvInputRef = useRef<HTMLInputElement | null>(null);
 
   const [selectedPresetId, setSelectedPresetId] = useState<string>(VCARD_BATCH_PRESETS[0].id);
@@ -206,12 +218,28 @@ export function VCardBatchWorkspace({
   };
 
   const handleDownloadSingleVcf = (contact: VCardContact, vcfPayload: string) => {
+    if (!canBatchVcard) {
+      onRequirePremium('batch_vcard');
+      return;
+    }
     const blob = new Blob([vcfPayload], { type: 'text/vcard;charset=utf-8' });
     triggerDownload(blob, `${sanitizeFileSlug(contact.fullName)}.vcf`);
     onNotify(`File kontak ${contact.fullName}.vcf diunduh.`, 'success');
   };
 
   const handleExportZip = async () => {
+    if (!canExportZip) {
+      onRequirePremium('export_zip');
+      return;
+    }
+    if (zipFormat === 'png' && !canExportPng) {
+      onRequirePremium('export_png');
+      return;
+    }
+    if (zipFormat === 'svg' && !canExportSvg) {
+      onRequirePremium('export_svg');
+      return;
+    }
     if (validCards.length === 0) {
       onNotify('Tambahkan minimal satu kontak valid terlebih dahulu.', 'error');
       return;
@@ -238,9 +266,9 @@ export function VCardBatchWorkspace({
             folder?.file(codeFileName, res.svgString);
           }
         } else {
-          const blob = await renderBarcodeToPngBlob(card.config, pngScale);
+          const blob = await renderBarcodeToPngBlob(card.config, effectivePngScale);
           if (blob) {
-            codeFileName = `${prefix}_${slug}_${pngScale}x.png`;
+            codeFileName = `${prefix}_${slug}_${effectivePngScale}x.png`;
             folder?.file(codeFileName, blob);
           }
         }
@@ -282,6 +310,10 @@ export function VCardBatchWorkspace({
   };
 
   const handleExportPdf = async () => {
+    if (!canExportPdfA4) {
+      onRequirePremium('export_pdf_a4');
+      return;
+    }
     if (validCards.length === 0) {
       onNotify('Tambahkan minimal satu kontak valid untuk dicetak ke PDF.', 'error');
       return;
@@ -305,6 +337,10 @@ export function VCardBatchWorkspace({
   };
 
   const handleExportSvgSheet = () => {
+    if (!canExportSvg) {
+      onRequirePremium('export_svg');
+      return;
+    }
     if (validCards.length === 0) {
       onNotify('Tidak ada kartu valid untuk diekspor.', 'error');
       return;
@@ -500,8 +536,14 @@ export function VCardBatchWorkspace({
             disabled={validCards.length === 0 || isExportingPdf}
             className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
           >
-            <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{isExportingPdf ? 'Menyusun PDF...' : 'PDF A4'}</span>
+            {canExportPdfA4 ? (
+              <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {isExportingPdf ? 'Menyusun PDF...' : canExportPdfA4 ? 'PDF A4' : 'PDF A4 · Pro'}
+            </span>
           </button>
 
           <button
@@ -510,8 +552,12 @@ export function VCardBatchWorkspace({
             disabled={validCards.length === 0}
             className="btn btn-sm h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
           >
-            <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Lembar SVG</span>
+            {canExportSvg ? (
+              <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+            )}
+            <span>{canExportSvg ? 'Lembar SVG' : 'SVG · Pro'}</span>
           </button>
 
           <div className="inline-flex items-center gap-1.5">
@@ -542,9 +588,17 @@ export function VCardBatchWorkspace({
               disabled={validCards.length === 0 || isExportingZip}
               className="btn btn-sm h-10 min-h-0 px-3.5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
             >
-              <Archive className="w-4 h-4 shrink-0" aria-hidden="true" />
+              {canExportZip ? (
+                <Archive className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
               <span>
-                {isExportingZip ? 'Mengemas ZIP...' : `Unduh ZIP (${validCards.length})`}
+                {isExportingZip
+                  ? 'Mengemas ZIP...'
+                  : canExportZip
+                    ? `Unduh ZIP (${validCards.length})`
+                    : 'ZIP · Pro'}
               </span>
             </button>
           </div>
@@ -878,23 +932,39 @@ export function VCardBatchWorkspace({
                           <button
                             type="button"
                             onClick={async () => {
-                              const ok = await exportBarcodeAsPng(config, pngScale);
-                              if (ok) onNotify(`PNG ${contact.fullName} diunduh.`, 'success');
+                              if (!canExportPng) {
+                                onRequirePremium('export_png');
+                                return;
+                              }
+                              const ok = await exportBarcodeAsPng(config, effectivePngScale);
+                              if (ok) onNotify(`PNG ${effectivePngScale}× ${contact.fullName} diunduh.`, 'success');
                             }}
                             className="btn btn-xs h-8 min-h-0 px-2 text-xs rounded-lg ui-btn ui-btn-ghost"
                           >
-                            <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                            {canExportPng ? (
+                              <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                            )}
                             <span>PNG</span>
                           </button>
                           <button
                             type="button"
                             onClick={() => {
+                              if (!canExportSvg) {
+                                onRequirePremium('export_svg');
+                                return;
+                              }
                               const ok = exportBarcodeAsSvg(config);
                               if (ok) onNotify(`SVG ${contact.fullName} diunduh.`, 'success');
                             }}
                             className="btn btn-xs h-8 min-h-0 px-2 text-xs rounded-lg ui-btn ui-btn-ghost"
                           >
-                            <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            {canExportSvg ? (
+                              <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                            )}
                             <span>SVG</span>
                           </button>
                           <button

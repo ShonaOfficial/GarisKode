@@ -12,7 +12,7 @@ import {
   Smartphone,
   X,
 } from 'lucide-react';
-import type { DynamicQrAnalyticsReport } from '../types/barcode';
+import type { DynamicQrAnalyticsReport, FeatureKey } from '../types/barcode';
 import { triggerDownload } from '../utils/barcodeEngine';
 
 interface DynamicAnalyticsModalProps {
@@ -22,6 +22,8 @@ interface DynamicAnalyticsModalProps {
   title: string;
   onClose: () => void;
   onFetchAnalytics: (linkId: string, days: 7 | 30) => Promise<DynamicQrAnalyticsReport>;
+  hasFeature?: (key: FeatureKey) => boolean;
+  onRequirePremium?: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -59,8 +61,11 @@ export function DynamicAnalyticsModal({
   title,
   onClose,
   onFetchAnalytics,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: DynamicAnalyticsModalProps) {
+  const canAnalytics = hasFeature ? hasFeature('dynamic_qr_analytics') : true;
   const [days, setDays] = useState<7 | 30>(30);
   const [report, setReport] = useState<DynamicQrAnalyticsReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -91,6 +96,10 @@ export function DynamicAnalyticsModal({
   if (!open) return null;
 
   const handleExportCsv = () => {
+    if (!canAnalytics) {
+      onRequirePremium?.('dynamic_qr_analytics');
+      return;
+    }
     if (!report) return;
     const lines: string[] = [
       'Bagian,Label,Jumlah,Keterangan',
@@ -189,8 +198,12 @@ export function DynamicAnalyticsModal({
               disabled={!report || loading}
               className="btn btn-sm h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
             >
-              <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">Ekspor CSV</span>
+              {canAnalytics ? (
+                <Download className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">{canAnalytics ? 'Ekspor CSV' : 'Ekspor CSV · Pro'}</span>
             </button>
 
             <button
