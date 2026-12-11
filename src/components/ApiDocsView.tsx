@@ -6,6 +6,8 @@ import {
   Code2,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Globe,
   KeyRound,
@@ -19,7 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { AuthUser, FeatureKey, PublicSiteConfig } from '../types/barcode';
-import { useApiKeys } from '../hooks/useApiKeys';
+import { useApiKeys, type UserApiKeyItem } from '../hooks/useApiKeys';
 
 interface ApiDocsViewProps {
   user: AuthUser | null;
@@ -75,7 +77,8 @@ export function ApiDocsView({
   onNotify,
 }: ApiDocsViewProps) {
   const canPersonalApiKey = hasFeature ? hasFeature('api_personal_key') : true;
-  const { keys, limits, loading: loadingKeys, refreshKeys, createKey, revokeKey } = useApiKeys(user);
+  const { keys, limits, loading: loadingKeys, refreshKeys, createKey, revokeKey, revealKey } =
+    useApiKeys(user);
 
   const isPremiumAccount = Boolean(user && (user.isPremiumActive || user.role === 'admin'));
   const apiEnabled = siteConfig ? siteConfig.apiEnabled : limits.apiEnabled;
@@ -127,13 +130,29 @@ export function ApiDocsView({
   const [bgColor, setBgColor] = useState('#FFFFFF');
   const [transparentBg, setTransparentBg] = useState(false);
 
-  // API Key creation & testing state
+  // API Key creation, reveal & testing state
   const [newKeyName, setNewKeyName] = useState('');
   const [creatingKey, setCreatingKey] = useState(false);
   const [freshSecretKey, setFreshSecretKey] = useState<string | null>(null);
+  const [freshSecretVisible, setFreshSecretVisible] = useState(true);
   const [useFreshKeyInPlayground, setUseFreshKeyInPlayground] = useState(false);
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, string>>({});
+  const [visibleKeyIds, setVisibleKeyIds] = useState<Record<string, boolean>>({});
+  const [revealingId, setRevealingId] = useState<string | null>(null);
+  const [legacyNoticeKeyId, setLegacyNoticeKeyId] = useState<string | null>(null);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFreshSecretKey(null);
+    setFreshSecretVisible(true);
+    setUseFreshKeyInPlayground(false);
+    setRevealedSecrets({});
+    setVisibleKeyIds({});
+    setRevealingId(null);
+    setLegacyNoticeKeyId(null);
+    setConfirmRevokeId(null);
+  }, [user?.id]);
 
   // Live preview fetched directly from backend API
   const [previewObjectUrl, setPreviewObjectUrl] = useState<string | null>(null);
@@ -300,9 +319,46 @@ export function ApiDocsView({
       onNotify(res.error || 'Gagal membuat API Key.', 'error');
       return;
     }
-    setFreshSecretKey(res.secretKey);
+    const createdSecret = res.secretKey;
+    if (res.key?.id) {
+      setRevealedSecrets((prev) => ({ ...prev, [res.key!.id]: createdSecret }));
+    }
+    setFreshSecretKey(createdSecret);
+    setFreshSecretVisible(true);
     setNewKeyName('');
-    onNotify('API Key berhasil dibuat! Simpan kunci rahasia sekarang.', 'success');
+    onNotify('API Key berhasil dibuat! Anda dapat melihat atau menyalinnya kapan saja.', 'success');
+  };
+
+  const handleToggleRevealKey = async (item: UserApiKeyItem) => {
+    if (visibleKeyIds[item.id]) {
+      setVisibleKeyIds((prev) => ({ ...prev, [item.id]: false }));
+      return;
+    }
+    if (revealedSecrets[item.id]) {
+      setVisibleKeyIds((prev) => ({ ...prev, [item.id]: true }));
+      return;
+    }
+    if (item.canReveal === false) {
+      setLegacyNoticeKeyId((prev) => (prev === item.id ? null : item.id));
+      onNotify(
+        'API Key lama ini dibuat sebelum fitur lihat ulang aktif. Buat API Key baru agar dapat dilihat kapan saja.',
+        'error'
+      );
+      return;
+    }
+    setLegacyNoticeKeyId(null);
+    setRevealingId(item.id);
+    const res = await revealKey(item.id);
+    setRevealingId(null);
+    if (!res.ok || !res.secretKey) {
+      if (res.error?.includes('lama')) {
+        setLegacyNoticeKeyId(item.id);
+      }
+      onNotify(res.error || 'Gagal membuka API Key.', 'error');
+      return;
+    }
+    setRevealedSecrets((prev) => ({ ...prev, [item.id]: res.secretKey! }));
+    setVisibleKeyIds((prev) => ({ ...prev, [item.id]: true }));
   };
 
   const handleRevokeKey = async (id: string) => {
@@ -314,6 +370,16 @@ export function ApiDocsView({
       onNotify(res.error || 'Gagal mencabut API Key.', 'error');
       return;
     }
+    setRevealedSecrets((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setVisibleKeyIds((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     onNotify('API Key berhasil dicabut.', 'success');
   };
 
@@ -1055,13 +1121,13 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               </button>
             </form>
 
-            {/* Newly created secret banner (shown once) */}
+            {/* Newly created secret banner */}
             {freshSecretKey && (
               <div className="rounded-xl p-4 border border-emerald-500/40 bg-emerald-500/10 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs font-bold text-emerald-600 dark:text-emerald-400">
                     <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Simpan API Key ini sekarang — hanya ditampilkan satu kali!</span>
+                    <span>API Key baru siap dipakai — klik ikon mata untuk tampilkan atau sembunyikan</span>
                   </div>
                   <button
                     type="button"
@@ -1076,20 +1142,37 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 </div>
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <code className="flex-1 font-mono text-xs px-3 py-2 rounded-lg ui-well text-[var(--text-primary)] break-all select-all">
-                    {freshSecretKey}
+                    {freshSecretVisible
+                      ? freshSecretKey
+                      : `${freshSecretKey.slice(0, 14)}${'•'.repeat(24)}`}
                   </code>
-                  <button
-                    type="button"
-                    onClick={() => void copyText('fresh-secret', freshSecretKey, 'API Key')}
-                    className="btn btn-xs h-9 min-h-0 px-3 rounded-lg ui-btn ui-btn-primary shrink-0"
-                  >
-                    {copiedId === 'fresh-secret' ? (
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                    )}
-                    <span>Salin Kunci</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFreshSecretVisible((prev) => !prev)}
+                      aria-label={freshSecretVisible ? 'Sembunyikan API Key baru' : 'Lihat API Key baru'}
+                      title={freshSecretVisible ? 'Sembunyikan API Key' : 'Lihat API Key'}
+                      className="btn btn-xs h-9 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary shrink-0"
+                    >
+                      {freshSecretVisible ? (
+                        <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void copyText('fresh-secret', freshSecretKey, 'API Key')}
+                      className="btn btn-xs h-9 min-h-0 px-3 rounded-lg ui-btn ui-btn-primary shrink-0"
+                    >
+                      {copiedId === 'fresh-secret' ? (
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>Salin Kunci</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1105,64 +1188,122 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               </div>
             ) : (
               <div className="space-y-2">
-                {keys.map((item) => (
-                  <div
-                    key={item.id}
-                    className="ui-well rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-[var(--text-primary)] truncate">
-                          {item.name}
-                        </span>
-                        <code className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-readable)]">
-                          {item.keyPrefix}
-                        </code>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)]">
-                        <span>
-                          Total permintaan:{' '}
-                          <strong className="font-mono text-[var(--text-primary)]">
-                            {item.requestCount.toLocaleString('id-ID')}
-                          </strong>
-                        </span>
-                        <span>Terakhir dipakai: {formatDateTimeShort(item.lastUsedAt)}</span>
-                        <span>Dibuat: {formatDateTimeShort(item.createdAt)}</span>
-                      </div>
-                    </div>
+                {keys.map((item) => {
+                  const revealedSecret = revealedSecrets[item.id] || null;
+                  const isKeyVisible = Boolean(visibleKeyIds[item.id] && revealedSecret);
+                  const isRevealing = revealingId === item.id;
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {confirmRevokeId === item.id ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={revokingId === item.id}
-                            onClick={() => void handleRevokeKey(item.id)}
-                            className="btn btn-xs h-8 min-h-0 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white border-0"
-                          >
-                            {revokingId === item.id ? 'Mencabut...' : 'Ya, Cabut'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmRevokeId(null)}
-                            className="btn btn-xs h-8 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary"
-                          >
-                            Batal
-                          </button>
-                        </>
-                      ) : (
+                  return (
+                    <div
+                      key={item.id}
+                      className="ui-well rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-[var(--text-primary)] truncate">
+                            {item.name}
+                          </span>
+                          <code className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--accent-soft)] text-[var(--accent-readable)] break-all select-all">
+                            {isKeyVisible ? revealedSecret : item.keyPrefix}
+                          </code>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                          <span>
+                            Total permintaan:{' '}
+                            <strong className="font-mono text-[var(--text-primary)]">
+                              {item.requestCount.toLocaleString('id-ID')}
+                            </strong>
+                          </span>
+                          <span>Terakhir dipakai: {formatDateTimeShort(item.lastUsedAt)}</span>
+                          <span>Dibuat: {formatDateTimeShort(item.createdAt)}</span>
+                        </div>
+                        {legacyNoticeKeyId === item.id && (
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                            Kunci ini dibuat sebelum fitur lihat ulang aktif, sehingga server hanya menyimpan ringkasannya. Buat API Key baru di atas agar bisa dibuka kembali kapan saja.
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setConfirmRevokeId(item.id)}
-                          className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-secondary text-red-500"
+                          disabled={isRevealing}
+                          onClick={() => void handleToggleRevealKey(item)}
+                          aria-label={
+                            isKeyVisible ? `Sembunyikan ${item.name}` : `Lihat ${item.name}`
+                          }
+                          title={
+                            isKeyVisible
+                              ? 'Sembunyikan API Key'
+                              : item.canReveal === false && !revealedSecret
+                                ? 'Kunci lama — tidak dapat ditampilkan ulang'
+                                : 'Lihat API Key'
+                          }
+                          className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-secondary"
                         >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Cabut</span>
+                          {isRevealing ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                          ) : isKeyVisible ? (
+                            <EyeOff className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {isRevealing ? 'Membuka...' : isKeyVisible ? 'Sembunyikan' : 'Lihat'}
+                          </span>
                         </button>
-                      )}
+
+                        {isKeyVisible && revealedSecret && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyText(`key-${item.id}`, revealedSecret, `API Key "${item.name}"`)
+                            }
+                            aria-label={`Salin ${item.name}`}
+                            title="Salin API Key"
+                            className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-primary"
+                          >
+                            {copiedId === `key-${item.id}` ? (
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>{copiedId === `key-${item.id}` ? 'Tersalin' : 'Salin'}</span>
+                          </button>
+                        )}
+
+                        {confirmRevokeId === item.id ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={revokingId === item.id}
+                              onClick={() => void handleRevokeKey(item.id)}
+                              className="btn btn-xs h-8 min-h-0 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white border-0"
+                            >
+                              {revokingId === item.id ? 'Mencabut...' : 'Ya, Cabut'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRevokeId(null)}
+                              className="btn btn-xs h-8 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary"
+                            >
+                              Batal
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRevokeId(item.id)}
+                            className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-secondary text-red-500"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Cabut</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

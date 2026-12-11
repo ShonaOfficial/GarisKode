@@ -40,6 +40,7 @@ import {
   type DynamicContentType,
   type DynamicLinkEventRecord,
 } from './server/dynamicQrHelpers.ts';
+import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -845,11 +846,15 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       name TEXT NOT NULL,
       key_prefix TEXT NOT NULL,
       key_hash TEXT NOT NULL UNIQUE,
+      encrypted_secret TEXT,
       request_count INTEGER NOT NULL DEFAULT 0,
       last_used_at TEXT,
       revoked_at TEXT,
       created_at TEXT NOT NULL
     )`
+  );
+  await runD1(env, 'ALTER TABLE api_keys ADD COLUMN encrypted_secret TEXT').catch(
+    () => undefined
   );
   await runD1(
     env,
@@ -1046,6 +1051,7 @@ interface WorkerD1ApiKeyRow {
   name: string;
   key_prefix: string;
   key_hash: string;
+  encrypted_secret?: string | null;
   request_count: number | null;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -1057,6 +1063,7 @@ function mapWorkerApiKeyDto(row: WorkerD1ApiKeyRow) {
     id: row.id,
     name: row.name,
     keyPrefix: row.key_prefix,
+    canReveal: Boolean(row.encrypted_secret),
     requestCount: Number(row.request_count) || 0,
     lastUsedAt: row.last_used_at ?? null,
     createdAt: row.created_at,
@@ -3686,7 +3693,7 @@ export default {
             loadSiteSettings(env),
             runD1<WorkerD1ApiKeyRow>(
               env,
-              `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+              `SELECT id, user_id, name, key_prefix, key_hash, encrypted_secret, request_count, last_used_at, revoked_at, created_at
                FROM api_keys
                WHERE user_id = ? AND revoked_at IS NULL
                ORDER BY created_at DESC
@@ -3785,17 +3792,22 @@ export default {
               ? body.name.trim().slice(0, 60)
               : `API Key #${existing.length + 1}`;
 
+          const id = `apk_${crypto.randomUUID()}`;
           const rawSecret = `gk_live_${randomHex(24)}`;
           const keyPrefix = `${rawSecret.slice(0, 14)}••••••••`;
           const keyHash = await sha256Hex(rawSecret);
-          const id = `apk_${crypto.randomUUID()}`;
+          const encryptedSecret = await sealApiKeySecret(
+            rawSecret,
+            await getSigningSecret(env),
+            `${user.id}:${id}`
+          );
           const now = new Date().toISOString();
 
           await runD1(
             env,
-            `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at)
-             VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
-            [id, user.id, name, keyPrefix, keyHash, now]
+            `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, encrypted_secret, request_count, last_used_at, revoked_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
+            [id, user.id, name, keyPrefix, keyHash, encryptedSecret, now]
           );
 
           await createNotification(env, user.id, {
@@ -3811,6 +3823,7 @@ export default {
                 id,
                 name,
                 keyPrefix,
+                canReveal: true,
                 requestCount: 0,
                 lastUsedAt: null,
                 createdAt: now,
@@ -3819,6 +3832,65 @@ export default {
             },
             201
           );
+        }
+
+        if (
+          method === 'POST' &&
+          pathname.startsWith('/api/api-keys/') &&
+          pathname.endsWith('/reveal')
+        ) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk akun terlebih dahulu untuk melihat API Key.' },
+              401
+            );
+          }
+          const keyId = decodeURIComponent(
+            pathname.slice('/api/api-keys/'.length, -'/reveal'.length)
+          ).trim();
+          if (!keyId || keyId.length > 80) {
+            return jsonResponse({ error: 'ID API Key tidak valid.' }, 400);
+          }
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1ApiKeyRow>(
+            env,
+            `SELECT id, user_id, name, key_prefix, key_hash, encrypted_secret, request_count, last_used_at, revoked_at, created_at
+             FROM api_keys
+             WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+             LIMIT 1`,
+            [keyId, user.id]
+          );
+          const record = rows[0];
+          if (!record) {
+            return jsonResponse({ error: 'API Key tidak ditemukan atau sudah dicabut.' }, 404);
+          }
+          if (!record.encrypted_secret) {
+            return jsonResponse(
+              {
+                error:
+                  'API Key lama ini dibuat sebelum fitur lihat ulang tersedia. Buat API Key baru agar dapat dilihat kapan saja.',
+                code: 'LEGACY_UNREVEALABLE',
+              },
+              409
+            );
+          }
+          const secretKey = await unsealApiKeySecret(
+            record.encrypted_secret,
+            await getSigningSecret(env),
+            `${user.id}:${record.id}`
+          );
+          if (!secretKey) {
+            return jsonResponse(
+              {
+                error:
+                  'Kunci enkripsi sesi server telah diperbarui sejak API Key ini dibuat. Buat API Key baru agar dapat dilihat ulang.',
+                code: 'KEY_UNDECRYPTABLE',
+              },
+              409
+            );
+          }
+          return jsonResponse({ secretKey });
         }
 
         if (method === 'DELETE' && pathname.startsWith('/api/api-keys/')) {

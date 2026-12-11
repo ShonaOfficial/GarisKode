@@ -22,8 +22,10 @@ import {
   deleteUserDynamicLink,
   findDynamicLinkById,
   findDynamicLinkBySlug,
+  findUserApiKeyById,
   findUserByEmail,
   findUserById,
+  getApiKeySealSecret,
   getPdfFileById,
   getSiteSettings,
   isCloudflareD1Configured,
@@ -57,6 +59,7 @@ import {
   type StoredApiKeyRecord,
   type StoredDynamicLinkRecord,
 } from './server/cloudflareStore.ts';
+import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 import {
   buildDynamicAnalyticsReport,
   evaluateDynamicLinkAvailability,
@@ -1831,6 +1834,7 @@ function toPublicApiKeyDto(record: StoredApiKeyRecord) {
     id: record.id,
     name: record.name,
     keyPrefix: record.keyPrefix,
+    canReveal: Boolean(record.encryptedSecret),
     requestCount: record.requestCount,
     lastUsedAt: record.lastUsedAt,
     createdAt: record.createdAt,
@@ -2155,15 +2159,23 @@ app.post('/api/api-keys', requireAllowedOrigin, async (req, res) => {
         ? body.name.trim().slice(0, 60)
         : `API Key #${existing.length + 1}`;
 
+    const keyId = `apk_${crypto.randomUUID()}`;
     const rawSecret = `gk_live_${crypto.randomBytes(24).toString('hex')}`;
     const keyPrefix = `${rawSecret.slice(0, 14)}••••••••`;
     const keyHash = sha256Hex(rawSecret);
+    const encryptedSecret = await sealApiKeySecret(
+      rawSecret,
+      await getApiKeySealSecret(),
+      `${user.id}:${keyId}`
+    );
 
     const created = await createUserApiKey({
+      id: keyId,
       userId: user.id,
       name,
       keyPrefix,
       keyHash,
+      encryptedSecret,
     });
 
     await createUserNotification(user.id, {
@@ -2180,6 +2192,51 @@ app.post('/api/api-keys', requireAllowedOrigin, async (req, res) => {
   } catch (err) {
     console.error('Create API key error:', err);
     res.status(500).json({ error: 'Gagal membuat API Key baru.' });
+  }
+});
+
+app.post('/api/api-keys/:id/reveal', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Silakan masuk akun terlebih dahulu untuk melihat API Key.' });
+      return;
+    }
+    const id = (req.params['id'] || '').trim();
+    if (!id || id.length > 80) {
+      res.status(400).json({ error: 'ID API Key tidak valid.' });
+      return;
+    }
+    const record = await findUserApiKeyById(user.id, id);
+    if (!record) {
+      res.status(404).json({ error: 'API Key tidak ditemukan atau sudah dicabut.' });
+      return;
+    }
+    if (!record.encryptedSecret) {
+      res.status(409).json({
+        error:
+          'API Key lama ini dibuat sebelum fitur lihat ulang tersedia. Buat API Key baru agar dapat dilihat kapan saja.',
+        code: 'LEGACY_UNREVEALABLE',
+      });
+      return;
+    }
+    const secretKey = await unsealApiKeySecret(
+      record.encryptedSecret,
+      await getApiKeySealSecret(),
+      `${user.id}:${record.id}`
+    );
+    if (!secretKey) {
+      res.status(409).json({
+        error:
+          'Kunci enkripsi sesi server telah diperbarui sejak API Key ini dibuat. Buat API Key baru agar dapat dilihat ulang.',
+        code: 'KEY_UNDECRYPTABLE',
+      });
+      return;
+    }
+    res.json({ secretKey });
+  } catch (err) {
+    console.error('Reveal API key error:', err);
+    res.status(500).json({ error: 'Gagal membuka API Key.' });
   }
 });
 
