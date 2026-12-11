@@ -30,6 +30,7 @@ import {
   detectFormatFromRawText,
   type DetectedCodeAnalysis,
 } from '../utils/codeDetector';
+import { parseQrisPayload, type QrisParsedData } from '../utils/qrisParser';
 import { AnimatedScannerOverlay } from './AnimatedScannerOverlay';
 import { BarcodeSvg } from './BarcodeSvg';
 
@@ -49,6 +50,7 @@ interface ScannerViewProps {
   onApplyClonedConfig: (clonedConfig: BarcodeConfig) => void;
   onUseScannedInStudio: (value: string, format: BarcodeFormat) => void;
   onOpenDynamicSlug: (slug: string) => void;
+  onOpenQrisDesigner?: (parsedQris: QrisParsedData) => void;
   hasFeature: (key: FeatureKey) => boolean;
   onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
@@ -118,6 +120,7 @@ export function ScannerView({
   onApplyClonedConfig,
   onUseScannedInStudio,
   onOpenDynamicSlug,
+  onOpenQrisDesigner,
   hasFeature,
   onRequirePremium,
   onNotify,
@@ -739,25 +742,43 @@ export function ScannerView({
       {/* ====================================================================
           EXACT 100% DETECTION & CLONE RESULT CARD (Shown when code detected!)
           ==================================================================== */}
-      {activeAnalysis && (
+      {activeAnalysis && (() => {
+        const detectedQris = parseQrisPayload(activeAnalysis.decodedText);
+        return (
         <section className="mb-6 ui-panel rounded-2xl overflow-hidden animate-fade-in">
           <div className="px-4 sm:px-6 py-3.5 border-b ui-divider flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" aria-hidden="true" />
               <div className="min-w-0">
                 <h2 className="font-display text-sm sm:text-base font-bold text-[var(--text-primary)] truncate">
-                  Terdeteksi: {activeAnalysis.formatLabel}
+                  {detectedQris
+                    ? `QRIS Terdeteksi: ${detectedQris.merchantName}`
+                    : `Terdeteksi: ${activeAnalysis.formatLabel}`}
                 </h2>
                 <p className="text-xs text-[var(--text-muted)] truncate">
-                  {activeAnalysis.contentCategory}
-                  {activeAnalysis.specs.matrixMatchPercent !== undefined
-                    ? ` · Kecocokan matriks ${activeAnalysis.specs.matrixMatchPercent}%`
-                    : ''}
+                  {detectedQris
+                    ? `NMID ${detectedQris.nmid} · ${detectedQris.acquirerLabel} · ${detectedQris.merchantCriteria}`
+                    : `${activeAnalysis.contentCategory}${
+                        activeAnalysis.specs.matrixMatchPercent !== undefined
+                          ? ` · Kecocokan matriks ${activeAnalysis.specs.matrixMatchPercent}%`
+                          : ''
+                      }`}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {detectedQris && onOpenQrisDesigner && (
+                <button
+                  type="button"
+                  onClick={() => onOpenQrisDesigner(detectedQris)}
+                  className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Desain QRIS Modern</span>
+                  <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={async () => {
@@ -946,7 +967,8 @@ export function ScannerView({
             </div>
           </div>
         </section>
-      )}
+        );
+      })()}
 
       {/* ====================================================================
           MAIN WORKBENCH: Image Dropzone + Live Camera + Text Auto-Detect + Log
@@ -1246,6 +1268,7 @@ export function ScannerView({
                 {scanHistory.map((item) => {
                   const dynSlug = extractDynamicSlug(item.decodedText);
                   const isUrl = isSafeHttpUrl(item.decodedText);
+                  const itemQris = parseQrisPayload(item.decodedText);
                   const sourceLabel =
                     item.source === 'camera'
                       ? 'Kamera'
@@ -1262,7 +1285,7 @@ export function ScannerView({
                     >
                       <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
                         <span className="font-semibold text-[var(--text-primary)] truncate">
-                          {item.formatName} · {sourceLabel}
+                          {itemQris ? `QRIS · ${itemQris.merchantName}` : `${item.formatName} · ${sourceLabel}`}
                         </span>
                         <span className="shrink-0">{item.timestamp}</span>
                       </div>
@@ -1272,6 +1295,16 @@ export function ScannerView({
                       </p>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {itemQris && onOpenQrisDesigner && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenQrisDesigner(itemQris)}
+                            className="btn btn-xs h-8 min-h-0 px-2.5 text-xs rounded-lg ui-btn ui-btn-primary"
+                          >
+                            <Sparkles className="w-3 h-3" aria-hidden="true" />
+                            <span>Desain QRIS</span>
+                          </button>
+                        )}
                         {item.analysis ? (
                           <button
                             type="button"

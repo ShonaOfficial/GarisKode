@@ -322,8 +322,8 @@ function loadImageToCanvas(source: File | Blob | HTMLCanvasElement): Promise<{
     const url = URL.createObjectURL(source);
     const img = new Image();
     img.onload = () => {
-      // Cap analysis dimension at 1100px for crisp sampling + fast speed
-      const maxDim = 1100;
+      // Cap analysis dimension at 1600px so high-density QRIS screenshots/posters decode sharply
+      const maxDim = 1600;
       const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
       const w = Math.max(1, Math.round(img.width * scale));
       const h = Math.max(1, Math.round(img.height * scale));
