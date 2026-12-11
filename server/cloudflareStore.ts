@@ -15,6 +15,7 @@ import {
   type DynamicContentType,
   type DynamicLinkEventRecord,
 } from './dynamicQrHelpers.ts';
+import { getSessionSigningSecret } from './oauthHelpers.ts';
 
 export type UserRole = 'admin' | 'user';
 
@@ -119,6 +120,7 @@ export interface StoredApiKeyRecord {
   name: string;
   keyPrefix: string;
   keyHash: string;
+  encryptedSecret?: string | null;
   requestCount: number;
   lastUsedAt: string | null;
   revokedAt: string | null;
@@ -522,12 +524,16 @@ async function ensureD1Schema(): Promise<void> {
           name TEXT NOT NULL,
           key_prefix TEXT NOT NULL,
           key_hash TEXT NOT NULL UNIQUE,
+          encrypted_secret TEXT,
           request_count INTEGER NOT NULL DEFAULT 0,
           last_used_at TEXT,
           revoked_at TEXT,
           created_at TEXT NOT NULL
         )
       `);
+      await executeD1Query('ALTER TABLE api_keys ADD COLUMN encrypted_secret TEXT').catch(
+        () => undefined
+      );
       await executeD1Query(
         'CREATE INDEX IF NOT EXISTS idx_api_keys_user_created ON api_keys(user_id, created_at DESC)'
       );
@@ -2050,12 +2056,45 @@ export async function listDynamicLinkEvents(
 // DEVELOPER API KEYS STORAGE (SHA-256 HASHED)
 // ---------------------------------------------------------------------------
 
+let cachedD1SealSecret: string | null = null;
+
+export async function getApiKeySealSecret(): Promise<string> {
+  const fromEnv = (process.env['SESSION_SECRET'] || '').trim();
+  if (fromEnv.length >= 16) return fromEnv;
+  if (isCloudflareD1Configured()) {
+    if (cachedD1SealSecret) return cachedD1SealSecret;
+    await ensureD1Schema();
+    const rows = await executeD1Query<{ settings_json: string }>(
+      'SELECT settings_json FROM site_settings WHERE id = ? LIMIT 1',
+      ['__session_secret']
+    );
+    if (rows[0]?.settings_json) {
+      cachedD1SealSecret = rows[0].settings_json;
+      return cachedD1SealSecret;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    await executeD1Query(
+      `INSERT OR IGNORE INTO site_settings (id, settings_json, updated_by, updated_at)
+       VALUES (?, ?, ?, ?)`,
+      ['__session_secret', generated, 'system', new Date().toISOString()]
+    );
+    const verifyRows = await executeD1Query<{ settings_json: string }>(
+      'SELECT settings_json FROM site_settings WHERE id = ? LIMIT 1',
+      ['__session_secret']
+    );
+    cachedD1SealSecret = verifyRows[0]?.settings_json || generated;
+    return cachedD1SealSecret;
+  }
+  return getSessionSigningSecret();
+}
+
 interface D1ApiKeyRow {
   id: string;
   user_id: string;
   name: string;
   key_prefix: string;
   key_hash: string;
+  encrypted_secret?: string | null;
   request_count: number | null;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -2069,6 +2108,7 @@ function mapD1ApiKey(row: D1ApiKeyRow): StoredApiKeyRecord {
     name: row.name,
     keyPrefix: row.key_prefix,
     keyHash: row.key_hash,
+    encryptedSecret: row.encrypted_secret ?? null,
     requestCount: Number(row.request_count) || 0,
     lastUsedAt: row.last_used_at ?? null,
     revokedAt: row.revoked_at ?? null,
@@ -2080,7 +2120,7 @@ export async function listUserApiKeys(userId: string): Promise<StoredApiKeyRecor
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1ApiKeyRow>(
-      `SELECT id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at
+      `SELECT id, user_id, name, key_prefix, key_hash, encrypted_secret, request_count, last_used_at, revoked_at, created_at
        FROM api_keys
        WHERE user_id = ? AND revoked_at IS NULL
        ORDER BY created_at DESC
@@ -2097,18 +2137,44 @@ export async function listUserApiKeys(userId: string): Promise<StoredApiKeyRecor
     .slice(0, 100);
 }
 
+export async function findUserApiKeyById(
+  userId: string,
+  keyId: string
+): Promise<StoredApiKeyRecord | null> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1ApiKeyRow>(
+      `SELECT id, user_id, name, key_prefix, key_hash, encrypted_secret, request_count, last_used_at, revoked_at, created_at
+       FROM api_keys
+       WHERE id = ? AND user_id = ? AND revoked_at IS NULL
+       LIMIT 1`,
+      [keyId, userId]
+    );
+    return rows[0] ? mapD1ApiKey(rows[0]) : null;
+  }
+
+  const store = readLocalStore();
+  const match = (store.apiKeys ?? []).find(
+    (k) => k.id === keyId && k.userId === userId && !k.revokedAt
+  );
+  return match ?? null;
+}
+
 export async function createUserApiKey(input: {
+  id?: string;
   userId: string;
   name: string;
   keyPrefix: string;
   keyHash: string;
+  encryptedSecret?: string | null;
 }): Promise<StoredApiKeyRecord> {
   const record: StoredApiKeyRecord = {
-    id: `apk_${crypto.randomUUID()}`,
+    id: input.id || `apk_${crypto.randomUUID()}`,
     userId: input.userId,
     name: input.name.trim().slice(0, 60) || 'Kunci API GarisKode',
     keyPrefix: input.keyPrefix,
     keyHash: input.keyHash,
+    encryptedSecret: input.encryptedSecret ?? null,
     requestCount: 0,
     lastUsedAt: null,
     revokedAt: null,
@@ -2118,14 +2184,15 @@ export async function createUserApiKey(input: {
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     await executeD1Query(
-      `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, request_count, last_used_at, revoked_at, created_at)
-       VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
+      `INSERT INTO api_keys (id, user_id, name, key_prefix, key_hash, encrypted_secret, request_count, last_used_at, revoked_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?)`,
       [
         record.id,
         record.userId,
         record.name,
         record.keyPrefix,
         record.keyHash,
+        record.encryptedSecret ?? null,
         record.createdAt,
       ]
     );

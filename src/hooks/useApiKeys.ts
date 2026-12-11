@@ -6,6 +6,7 @@ export interface UserApiKeyItem {
   id: string;
   name: string;
   keyPrefix: string;
+  canReveal?: boolean;
   requestCount: number;
   lastUsedAt: string | null;
   createdAt: string;
@@ -132,6 +133,31 @@ export function useApiKeys(user: AuthUser | null) {
     [user]
   );
 
+  const revealKey = useCallback(
+    async (id: string): Promise<{ ok: boolean; secretKey?: string; error?: string }> => {
+      if (!user) {
+        return { ok: false, error: 'Silakan masuk akun terlebih dahulu untuk melihat API Key.' };
+      }
+      try {
+        const resp = await fetch(`/api/api-keys/${encodeURIComponent(id)}/reveal`, {
+          method: 'POST',
+          credentials: 'include',
+        });
+        const data = await parseApiJson<{ secretKey?: string; error?: string }>(resp);
+        if (!resp.ok || !data.secretKey) {
+          return { ok: false, error: data.error || 'Gagal membuka API Key.' };
+        }
+        return { ok: true, secretKey: data.secretKey };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Gagal menghubungi server. Coba lagi.',
+        };
+      }
+    },
+    [user]
+  );
+
   return {
     keys,
     limits,
@@ -139,5 +165,6 @@ export function useApiKeys(user: AuthUser | null) {
     refreshKeys,
     createKey,
     revokeKey,
+    revealKey,
   };
 }
