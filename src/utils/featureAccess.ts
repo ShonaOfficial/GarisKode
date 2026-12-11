@@ -23,6 +23,16 @@ export function hasFeatureAccess(
   return Boolean(user.isPremiumActive);
 }
 
+export function guardFeatureAccess(
+  hasFeature: (key: FeatureKey) => boolean,
+  onRequirePremium: (key: FeatureKey) => void,
+  key: FeatureKey
+): boolean {
+  if (hasFeature(key)) return true;
+  onRequirePremium(key);
+  return false;
+}
+
 export function formatIndonesianShortDate(iso: string | null | undefined): string {
   if (!iso) return '';
   const ms = Date.parse(iso);

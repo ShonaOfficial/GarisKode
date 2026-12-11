@@ -3,22 +3,34 @@ export type DurationUnit = 'days' | 'months' | 'years';
 export type FeatureAccessMode = 'free' | 'premium';
 
 export type FeatureKey =
+  | 'studio_qr_static'
+  | 'studio_barcode_1d'
   | 'studio_qr_dynamic'
+  | 'qr_pdf_upload'
+  | 'dynamic_qr_bio'
+  | 'dynamic_qr_security'
+  | 'dynamic_qr_analytics'
   | 'studio_color_gradient'
   | 'studio_logo'
   | 'studio_frame'
   | 'studio_qr_style'
   | 'studio_layout_1d'
-  | 'export_svg'
+  | 'export_png'
   | 'export_png_hd'
+  | 'export_svg'
   | 'export_pdf_a4'
+  | 'export_direct_print'
   | 'export_zip'
+  | 'qris_designer'
+  | 'qris_export'
+  | 'scanner_camera_upload'
+  | 'scanner_clone'
   | 'batch_generator'
   | 'batch_vcard'
-  | 'scanner_clone'
-  | 'cloud_history';
+  | 'cloud_history'
+  | 'api_personal_key';
 
-export type FeatureGroupId = 'studio' | 'export' | 'tools';
+export type FeatureGroupId = 'studio' | 'export' | 'qris' | 'tools';
 
 export interface FeatureDefinition {
   key: FeatureKey;
@@ -31,121 +43,195 @@ export interface FeatureDefinition {
 export const FEATURE_GROUPS: { id: FeatureGroupId; label: string; description: string }[] = [
   {
     id: 'studio',
-    label: 'Studio & Kustomisasi Desain',
-    description: 'Kontrol tampilan, logo, bingkai label produk, dan QR dinamis di Studio.',
+    label: 'Studio, Desain & QR Dinamis',
+    description: 'Generator Barcode 1D, QR Statis/Dinamis, PDF, Halaman Bio, PIN & Analitik.',
   },
   {
     id: 'export',
-    label: 'Ekspor & Kualitas Cetak',
-    description: 'Format berkas ekspor vektor SVG, PNG resolusi tinggi, lembar PDF A4, dan ZIP.',
+    label: 'Unduh, Salin, Ekspor & Cetak',
+    description: 'Kontrol penuh unduhan PNG 1×, PNG HD, vektor SVG, PDF stiker/thermal, cetak langsung & ZIP.',
+  },
+  {
+    id: 'qris',
+    label: 'Studio Desain QRIS Modern',
+    description: 'Deteksi QRIS toko, desain poster QRIS modern, serta unduh/cetak kartu QRIS.',
   },
   {
     id: 'tools',
-    label: 'Alat Massal, Pemindai & Cloud',
-    description: 'Generator massal CSV, kartu nama vCard, kloning desain, dan sinkronisasi akun.',
+    label: 'Pemindai, Alat Massal, Cloud & API',
+    description: 'Kamera & unggah foto, kloning 100%, batch CSV/vCard, riwayat cloud & API Key pribadi.',
   },
 ];
 
-export const FEATURE_CATALOG: FeatureDefinition[] = [
-  {
-    key: 'studio_qr_dynamic',
-    label: 'QR Code Dinamis',
-    description: 'Slug pendek, tujuan URL atau file PDF yang bisa diubah kapan saja, serta lacak statistik Scan & View khusus pembuat.',
+// Exhaustive registry keyed by FeatureKey so TypeScript enforces that any future FeatureKey
+// must include complete Free/Premium metadata and defaultAccess.
+const FEATURE_DEFINITION_MAP: Record<FeatureKey, Omit<FeatureDefinition, 'key'>> = {
+  studio_qr_static: {
+    label: 'Generator QR Code Statis & Templat',
+    description: 'Buat QR Code URL, teks, Wi-Fi, WhatsApp, vCard, dan email di Studio.',
+    group: 'studio',
+    defaultAccess: 'free',
+  },
+  studio_barcode_1d: {
+    label: 'Generator Barcode 1D (EAN, Code 128, UPC, dll.)',
+    description: 'Buat seluruh simbologi barcode linear 1D untuk produk retail dan logistik.',
+    group: 'studio',
+    defaultAccess: 'free',
+  },
+  studio_qr_dynamic: {
+    label: 'QR Code Dinamis (URL & Slug Pendek)',
+    description: 'Slug pendek dengan tujuan URL yang bisa diubah kapan saja tanpa cetak ulang.',
     group: 'studio',
     defaultAccess: 'premium',
   },
-  {
-    key: 'studio_color_gradient',
+  qr_pdf_upload: {
+    label: 'Unggah & Hosting Dokumen PDF QR (5 MB)',
+    description: 'Unggah berkas PDF ke server untuk QR Statis maupun QR Dinamis tanpa mengubah pola QR.',
+    group: 'studio',
+    defaultAccess: 'premium',
+  },
+  dynamic_qr_bio: {
+    label: 'Halaman Mini Bio, Menu Kafe & Katalog Toko',
+    description: 'Pembuat micro-landing page instan (Bio, Menu, vCard, Toko) di dalam QR Dinamis.',
+    group: 'studio',
+    defaultAccess: 'premium',
+  },
+  dynamic_qr_security: {
+    label: 'Keamanan QR Dinamis (PIN, Kadaluarsa & Batas Scan)',
+    description: 'Lindungi QR Dinamis dengan kunci PIN/sandi, tanggal berakhir otomatis, dan kuota scan.',
+    group: 'studio',
+    defaultAccess: 'premium',
+  },
+  dynamic_qr_analytics: {
+    label: 'Analitik Grafik QR Dinamis & Unduh Laporan CSV',
+    description: 'Grafik tren 7–30 hari, rincian perangkat/OS/browser & ekspor laporan CSV.',
+    group: 'studio',
+    defaultAccess: 'premium',
+  },
+  studio_color_gradient: {
     label: 'Warna Kustom, Transparan & Gradasi',
     description: 'Pemilih warna penuh, latar belakang transparan, dan gradien warna.',
     group: 'studio',
     defaultAccess: 'free',
   },
-  {
-    key: 'studio_logo',
+  studio_logo: {
     label: 'Logo di Tengah QR Code',
     description: 'Sisipkan ikon bawaan atau unggah logo brand ke tengah QR Code.',
     group: 'studio',
     defaultAccess: 'premium',
   },
-  {
-    key: 'studio_frame',
+  studio_frame: {
     label: 'Bingkai CTA & Label Produk',
     description: 'Bingkai SCAN ME, kartu badge, dan label nama/harga produk.',
     group: 'studio',
     defaultAccess: 'premium',
   },
-  {
-    key: 'studio_qr_style',
+  studio_qr_style: {
     label: 'Gaya Modul, Mata QR & Matriks',
     description: 'Bentuk titik/bulat, gaya mata daun/lingkaran, versi matriks, dan mask.',
     group: 'studio',
     defaultAccess: 'free',
   },
-  {
-    key: 'studio_layout_1d',
+  studio_layout_1d: {
     label: 'Tipografi & Tata Letak Barcode 1D',
     description: 'Font kustom, teks tebal, perataan, margin, dan ukuran batang.',
     group: 'studio',
     defaultAccess: 'free',
   },
-  {
-    key: 'export_svg',
-    label: 'Ekspor Vektor SVG',
-    description: 'Unduh berkas SVG tajam tanpa pecah dan salin kode SVG.',
+  export_png: {
+    label: 'Unduh & Salin Gambar PNG Standar (1×)',
+    description: 'Unduh PNG resolusi standar 1× dan salin gambar PNG di Studio, Batch, Riwayat & Scanner.',
     group: 'export',
     defaultAccess: 'free',
   },
-  {
-    key: 'export_png_hd',
-    label: 'PNG Resolusi Tinggi (2× & 4×)',
-    description: 'Ekspor PNG skala 2× dan 4× untuk cetak tajam (skala 1× tetap tersedia).',
+  export_png_hd: {
+    label: 'Unduh PNG Resolusi Tinggi (2× & 4×)',
+    description: 'Ekspor & salin gambar PNG skala 2× dan 4× super tajam untuk kebutuhan cetak.',
     group: 'export',
     defaultAccess: 'premium',
   },
-  {
-    key: 'export_pdf_a4',
-    label: 'Cetak Lembar Stiker PDF A4',
-    description: 'Susun banyak salinan stiker barcode/QR otomatis di kertas A4.',
+  export_svg: {
+    label: 'Unduh & Salin Vektor SVG',
+    description: 'Unduh berkas SVG tunggal/lembar dan salin kode SVG tanpa pecah.',
+    group: 'export',
+    defaultAccess: 'free',
+  },
+  export_pdf_a4: {
+    label: 'Unduh PDF Lembar Stiker A4, Thermal & Tom & Jerry',
+    description: 'Susun & unduh dokumen PDF ukuran A4, gulungan Thermal (40×30–100×150 mm) & Tom & Jerry.',
     group: 'export',
     defaultAccess: 'premium',
   },
-  {
-    key: 'export_zip',
-    label: 'Paket Bundle ZIP (PNG + SVG + PDF)',
-    description: 'Unduh seluruh format aset Studio dalam satu arsip ZIP.',
+  export_direct_print: {
+    label: 'Cetak Langsung ke Printer Thermal / Laser',
+    description: 'Kirim lembar label & barcode langsung ke dialog printer perangkat.',
     group: 'export',
     defaultAccess: 'premium',
   },
-  {
-    key: 'batch_generator',
-    label: 'Generator Massal & Impor CSV',
-    description: 'Buat hingga 80 barcode/QR sekaligus beserta ekspor ZIP & PDF.',
+  export_zip: {
+    label: 'Unduh Paket Bundle ZIP (PNG + SVG + PDF)',
+    description: 'Unduh seluruh format aset Studio & Batch sekaligus dalam satu arsip ZIP.',
+    group: 'export',
+    defaultAccess: 'premium',
+  },
+  qris_designer: {
+    label: 'Studio Desain QRIS Modern (Scan & Tema Kartu)',
+    description: 'Pindai QRIS asli untuk menjaga ID/NMID toko lalu ubah tampilan kartu jadi modern.',
+    group: 'qris',
+    defaultAccess: 'free',
+  },
+  qris_export: {
+    label: 'Unduh & Cetak Kartu QRIS Modern (PNG HD, SVG & PDF)',
+    description: 'Unduh desain kartu QRIS dalam PNG HD, SVG vektor, PDF A5/A6/Thermal/A4 & cetak langsung.',
+    group: 'qris',
+    defaultAccess: 'premium',
+  },
+  scanner_camera_upload: {
+    label: 'Pemindai Kamera Langsung, Unggah Foto & Uji Pindai',
+    description: 'Pindai via kamera HP/laptop, unggah screenshot, deteksi teks & uji keterbacaan Studio.',
     group: 'tools',
-    defaultAccess: 'premium',
+    defaultAccess: 'free',
   },
-  {
-    key: 'batch_vcard',
-    label: 'Generator Kartu Nama Massal (vCard)',
-    description: 'Buat banyak QR Code kontak karyawan/tim secara massal.',
-    group: 'tools',
-    defaultAccess: 'premium',
-  },
-  {
-    key: 'scanner_clone',
+  scanner_clone: {
     label: 'Kloning Desain 100% dari Pindai/Foto',
-    description: 'Ekstrak warna, modul, versi matriks, dan ECC dari gambar QR/barcode.',
+    description: 'Ekstrak warna, modul, versi matriks, ECC dari gambar QR/barcode lalu muat ulang ke Studio.',
     group: 'tools',
     defaultAccess: 'free',
   },
-  {
-    key: 'cloud_history',
+  batch_generator: {
+    label: 'Generator Massal, Impor CSV & Contoh CSV',
+    description: 'Buat hingga 80 barcode/QR sekaligus dari daftar teks atau impor file CSV.',
+    group: 'tools',
+    defaultAccess: 'premium',
+  },
+  batch_vcard: {
+    label: 'Generator Kartu Nama Massal (vCard) & Unduh .vcf',
+    description: 'Buat banyak QR Code kontak karyawan secara massal beserta ekspor file kontak .vcf.',
+    group: 'tools',
+    defaultAccess: 'premium',
+  },
+  cloud_history: {
     label: 'Simpan Riwayat ke Akun Cloud (D1)',
     description: 'Sinkronkan preset desain ke akun agar bisa dibuka lintas perangkat.',
     group: 'tools',
     defaultAccess: 'free',
   },
-];
+  api_personal_key: {
+    label: 'Buat & Kelola API Key Pribadi (Excel / Sheets / JS)',
+    description: 'Buat kunci API pribadi (gk_live_...) untuk kuota lebih besar dan pelacakan hit.',
+    group: 'tools',
+    defaultAccess: 'free',
+  },
+};
+
+export const FEATURE_CATALOG: FeatureDefinition[] = (
+  Object.keys(FEATURE_DEFINITION_MAP) as FeatureKey[]
+).map((key) => ({
+  key,
+  ...FEATURE_DEFINITION_MAP[key],
+}));
+
+export const ALL_FEATURE_KEYS: FeatureKey[] = FEATURE_CATALOG.map((item) => item.key);
 
 export type FeatureAccessMap = Record<FeatureKey, FeatureAccessMode>;
 
@@ -180,7 +266,19 @@ export const ALL_FREE_FEATURE_ACCESS: FeatureAccessMap = FEATURE_CATALOG.reduce(
   {} as FeatureAccessMap
 );
 
-const VALID_FEATURE_KEY_SET = new Set<FeatureKey>(FEATURE_CATALOG.map((item) => item.key));
+export const ALL_PREMIUM_FEATURE_ACCESS: FeatureAccessMap = FEATURE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = 'premium';
+    return acc;
+  },
+  {} as FeatureAccessMap
+);
+
+const VALID_FEATURE_KEY_SET = new Set<FeatureKey>(ALL_FEATURE_KEYS);
+
+export function isValidFeatureKey(key: string): key is FeatureKey {
+  return VALID_FEATURE_KEY_SET.has(key as FeatureKey);
+}
 
 export const DEFAULT_PREMIUM_FEATURE_KEYS: FeatureKey[] = FEATURE_CATALOG.filter(
   (item) => item.defaultAccess === 'premium'
@@ -269,7 +367,9 @@ const WEEKLY_DEFAULT_FEATURES: FeatureKey[] = [
   'studio_logo',
   'export_png_hd',
   'export_pdf_a4',
+  'export_direct_print',
   'export_zip',
+  'qris_export',
   'batch_generator',
 ];
 

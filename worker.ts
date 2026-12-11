@@ -2606,6 +2606,31 @@ export default {
           }
 
           const sessionUser = await resolveSessionUser(request, env);
+          const settings = await loadSiteSettings(env);
+          if (settings.featureAccess.qr_pdf_upload === 'premium') {
+            if (!sessionUser) {
+              return jsonResponse(
+                {
+                  error: 'Silakan masuk akun Premium terlebih dahulu untuk mengunggah dokumen PDF.',
+                  code: 'PREMIUM_REQUIRED',
+                  featureKey: 'qr_pdf_upload',
+                },
+                401
+              );
+            }
+            const publicUser = toPublicUser(env, sessionUser);
+            if (!publicUser.isPremiumActive && publicUser.role !== 'admin') {
+              return jsonResponse(
+                {
+                  error: 'Fitur Unggah & Hosting Dokumen PDF QR khusus pengguna Premium.',
+                  code: 'PREMIUM_REQUIRED',
+                  featureKey: 'qr_pdf_upload',
+                },
+                403
+              );
+            }
+          }
+
           const rawNameHeader = request.headers.get('x-file-name') || 'dokumen.pdf';
           let decodedName = 'dokumen.pdf';
           try {
@@ -2751,6 +2776,38 @@ export default {
 
           const contentType: DynamicContentType =
             body.contentType === 'pdf' ? 'pdf' : body.contentType === 'bio' ? 'bio' : 'url';
+
+          if (
+            contentType === 'pdf' &&
+            settings.featureAccess.qr_pdf_upload === 'premium' &&
+            !publicUser.isPremiumActive &&
+            publicUser.role !== 'admin'
+          ) {
+            return jsonResponse(
+              {
+                error: 'Fitur QR Dokumen PDF khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'qr_pdf_upload',
+              },
+              403
+            );
+          }
+          if (
+            contentType === 'bio' &&
+            settings.featureAccess.dynamic_qr_bio === 'premium' &&
+            !publicUser.isPremiumActive &&
+            publicUser.role !== 'admin'
+          ) {
+            return jsonResponse(
+              {
+                error: 'Fitur Halaman Mini Bio & Menu Digital QR Dinamis khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'dynamic_qr_bio',
+              },
+              403
+            );
+          }
+
           let pdfFileId: string | null = null;
           let pdfFileName: string | null = null;
           let pdfFileSize: number | null = null;
@@ -2818,10 +2875,30 @@ export default {
             );
           }
 
+          const expiresAt = sanitizeExpiresAt(body.expiresAt);
+          const maxScans = sanitizeMaxScans(body.maxScans);
+          const wantsPin = typeof body.password === 'string' && body.password.trim().length > 0;
+          if (
+            (wantsPin || expiresAt !== null || maxScans !== null) &&
+            settings.featureAccess.dynamic_qr_security === 'premium' &&
+            !publicUser.isPremiumActive &&
+            publicUser.role !== 'admin'
+          ) {
+            return jsonResponse(
+              {
+                error:
+                  'Fitur PIN, Jadwal Kedaluwarsa & Batas Pindai QR Dinamis khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'dynamic_qr_security',
+              },
+              403
+            );
+          }
+
           let passwordHash: string | null | undefined = undefined;
           if (body.clearPassword === true) {
             passwordHash = null;
-          } else if (typeof body.password === 'string' && body.password.trim()) {
+          } else if (wantsPin && typeof body.password === 'string') {
             const trimmedPin = body.password.trim();
             if (trimmedPin.length < 4 || trimmedPin.length > 32) {
               return jsonResponse(
@@ -2831,9 +2908,6 @@ export default {
             }
             passwordHash = await hashDynamicPin(trimmedPin);
           }
-
-          const expiresAt = sanitizeExpiresAt(body.expiresAt);
-          const maxScans = sanitizeMaxScans(body.maxScans);
 
           const title =
             typeof body.title === 'string' && body.title.trim()
@@ -2970,6 +3044,22 @@ export default {
           const user = await resolveSessionUser(request, env);
           if (!user) {
             return jsonResponse({ error: 'Masuk akun untuk melihat analitik QR Dinamis.' }, 401);
+          }
+          const settings = await loadSiteSettings(env);
+          const publicUser = toPublicUser(env, user);
+          if (
+            settings.featureAccess.dynamic_qr_analytics === 'premium' &&
+            !publicUser.isPremiumActive &&
+            publicUser.role !== 'admin'
+          ) {
+            return jsonResponse(
+              {
+                error: 'Fitur Analitik Grafik & Ekspor CSV QR Dinamis khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'dynamic_qr_analytics',
+              },
+              403
+            );
           }
           const id = decodeURIComponent(
             pathname.slice('/api/dynamic-links/'.length, -'/analytics'.length)
@@ -3650,6 +3740,16 @@ export default {
           }
           const publicUser = toPublicUser(env, user);
           const isPremium = publicUser.isPremiumActive || publicUser.role === 'admin';
+          if (settings.featureAccess.api_personal_key === 'premium' && !isPremium) {
+            return jsonResponse(
+              {
+                error: 'Fitur Pembuatan API Key Pribadi khusus pengguna Premium.',
+                code: 'PREMIUM_REQUIRED',
+                featureKey: 'api_personal_key',
+              },
+              403
+            );
+          }
           const maxAllowed = isPremium
             ? settings.apiMaxKeysPerPremium
             : settings.apiMaxKeysPerUser;

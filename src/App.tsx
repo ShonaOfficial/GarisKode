@@ -475,6 +475,8 @@ export default function App() {
           <QrisDesignerView
             initialQris={activeQrisData}
             onQrisLoaded={setActiveQrisData}
+            hasFeature={hasFeature}
+            onRequirePremium={handleRequirePremium}
             onNotify={notify}
           />
         )}
@@ -526,6 +528,8 @@ export default function App() {
             user={auth.user}
             canonicalOrigin={siteConfig.canonicalUrl}
             siteConfig={siteConfig}
+            hasFeature={hasFeature}
+            onRequirePremium={handleRequirePremium}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             onNotify={notify}
           />

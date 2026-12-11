@@ -4,11 +4,13 @@ import {
   Camera,
   CameraOff,
   CheckCircle2,
+  Crown,
   Download,
   FileCode2,
   FileDown,
   ImagePlus,
   ImageUp,
+  Lock,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -18,7 +20,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import type { QrEyeStyle, QrModuleStyle } from '../types/barcode';
+import type { FeatureKey, QrEyeStyle, QrModuleStyle } from '../types/barcode';
 import { detectAndCloneFromImage } from '../utils/codeDetector';
 import {
   buildQrisCardSvgString,
@@ -40,6 +42,8 @@ import { ThemedSelect } from './ThemedSelect';
 interface QrisDesignerViewProps {
   initialQris: QrisParsedData | null;
   onQrisLoaded: (parsed: QrisParsedData | null) => void;
+  hasFeature: (key: FeatureKey) => boolean;
+  onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
@@ -91,8 +95,12 @@ async function compressLogoFileToDataUrl(file: File): Promise<string> {
 export function QrisDesignerView({
   initialQris,
   onQrisLoaded,
+  hasFeature,
+  onRequirePremium,
   onNotify,
 }: QrisDesignerViewProps) {
+  const canQrisDesigner = hasFeature('qris_designer');
+  const canQrisExport = hasFeature('qris_export');
   const cameraMountId = 'gariskode-qris-camera-region';
   const fileDecoderMountId = 'gariskode-qris-file-decoder';
 
@@ -456,6 +464,10 @@ export function QrisDesignerView({
   };
 
   const handleDownloadPng = async () => {
+    if (!canQrisExport) {
+      onRequirePremium('qris_export');
+      return;
+    }
     if (!qrisData) return;
     setIsExporting('png');
     try {
@@ -467,12 +479,20 @@ export function QrisDesignerView({
   };
 
   const handleDownloadSvg = () => {
+    if (!canQrisExport) {
+      onRequirePremium('qris_export');
+      return;
+    }
     if (!qrisData) return;
     exportQrisCardAsSvg(qrisData, style);
     onNotify('Desain vektor QRIS (SVG) berhasil diunduh.', 'success');
   };
 
   const handleExportPdf = async (directPrint: boolean) => {
+    if (!canQrisExport) {
+      onRequirePremium('qris_export');
+      return;
+    }
     if (!qrisData) return;
     setIsExporting(directPrint ? 'print' : 'pdf');
     try {
@@ -540,9 +560,29 @@ export function QrisDesignerView({
       </div>
 
       {/* ====================================================================
-          STEP 1: MANDATORY SCAN-FIRST GATE
+          STEP 0: PREMIUM GATE FOR QRIS DESIGNER
           ==================================================================== */}
-      {!qrisData ? (
+      {!canQrisDesigner ? (
+        <div className="ui-panel rounded-2xl p-6 sm:p-10 text-center max-w-2xl mx-auto space-y-4 animate-fade-in">
+          <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center mx-auto">
+            <Crown className="w-7 h-7" aria-hidden="true" />
+          </div>
+          <h2 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)]">
+            Studio Desain QRIS Modern Khusus Paket Premium
+          </h2>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed max-w-lg mx-auto">
+            Pindai QRIS kasir Anda untuk mengekstrak Nama Toko &amp; NMID asli secara aman, lalu ubah tampilan kartu standee menjadi lebih modern, berlogo toko, dan siap cetak A5/A6/Thermal.
+          </p>
+          <button
+            type="button"
+            onClick={() => onRequirePremium('qris_designer')}
+            className="btn h-11 min-h-0 px-5 text-sm rounded-xl ui-btn ui-btn-primary"
+          >
+            <Crown className="w-4 h-4" aria-hidden="true" />
+            <span>Lihat Paket Premium</span>
+          </button>
+        </div>
+      ) : !qrisData ? (
         <div className="space-y-5 animate-fade-in">
           <div className="ui-panel rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="space-y-1">
@@ -1076,8 +1116,18 @@ export function QrisDesignerView({
                   onClick={() => void handleDownloadPng()}
                   className="btn h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
                 >
-                  <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{isExporting === 'png' ? 'Memproses...' : 'Unduh PNG HD'}</span>
+                  {canQrisExport ? (
+                    <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  )}
+                  <span>
+                    {isExporting === 'png'
+                      ? 'Memproses...'
+                      : canQrisExport
+                        ? 'Unduh PNG HD'
+                        : 'PNG HD · Pro'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1085,8 +1135,12 @@ export function QrisDesignerView({
                   onClick={handleDownloadSvg}
                   className="btn h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
                 >
-                  <FileCode2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Unduh SVG</span>
+                  {canQrisExport ? (
+                    <FileCode2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                  )}
+                  <span>{canQrisExport ? 'Unduh SVG' : 'SVG · Pro'}</span>
                 </button>
               </div>
 
@@ -1108,8 +1162,18 @@ export function QrisDesignerView({
                     onClick={() => void handleExportPdf(false)}
                     className="btn h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
                   >
-                    <FileDown className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{isExporting === 'pdf' ? 'Menyiapkan...' : 'Unduh PDF'}</span>
+                    {canQrisExport ? (
+                      <FileDown className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isExporting === 'pdf'
+                        ? 'Menyiapkan...'
+                        : canQrisExport
+                          ? 'Unduh PDF'
+                          : 'PDF · Pro'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1117,8 +1181,18 @@ export function QrisDesignerView({
                     onClick={() => void handleExportPdf(true)}
                     className="btn h-10 min-h-0 px-3 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
                   >
-                    <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>{isExporting === 'print' ? 'Mencetak...' : 'Cetak Langsung'}</span>
+                    {canQrisExport ? (
+                      <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isExporting === 'print'
+                        ? 'Mencetak...'
+                        : canQrisExport
+                          ? 'Cetak Langsung'
+                          : 'Cetak · Pro'}
+                    </span>
                   </button>
                 </div>
               </div>

@@ -58,6 +58,7 @@ export function HistoryView({
 }: HistoryViewProps) {
   const [query, setQuery] = useState('');
   const [formatFilter, setFormatFilter] = useState<'ALL' | BarcodeFormat>('ALL');
+  const canExportPng = hasFeature('export_png');
   const canExportSvg = hasFeature('export_svg');
   const effectivePngScale: PngScale =
     !hasFeature('export_png_hd') && pngScale > 1 ? 1 : pngScale;
@@ -223,13 +224,21 @@ export function HistoryView({
                     <button
                       type="button"
                       onClick={async () => {
+                        if (!canExportPng) {
+                          onRequirePremium('export_png');
+                          return;
+                        }
                         const ok = await exportBarcodeAsPng(item.config, effectivePngScale);
                         if (ok) onNotify(`PNG ${effectivePngScale}× (${item.label}) diunduh.`, 'success');
                       }}
-                      title="Unduh PNG"
+                      title={canExportPng ? 'Unduh PNG' : 'Unduh PNG khusus Premium'}
                       className="btn btn-xs h-7 min-h-0 px-2 text-xs rounded-lg ui-btn ui-btn-ghost"
                     >
-                      <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      {canExportPng ? (
+                        <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-[var(--accent-readable)]" aria-hidden="true" />
+                      )}
                       <span>PNG</span>
                     </button>
                     <button

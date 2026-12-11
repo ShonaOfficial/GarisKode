@@ -18,13 +18,15 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import type { AuthUser, PublicSiteConfig } from '../types/barcode';
+import type { AuthUser, FeatureKey, PublicSiteConfig } from '../types/barcode';
 import { useApiKeys } from '../hooks/useApiKeys';
 
 interface ApiDocsViewProps {
   user: AuthUser | null;
   canonicalOrigin?: string;
   siteConfig?: PublicSiteConfig;
+  hasFeature?: (key: FeatureKey) => boolean;
+  onRequirePremium?: (key: FeatureKey) => void;
   onOpenAccountModal: () => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -67,9 +69,12 @@ export function ApiDocsView({
   user,
   canonicalOrigin,
   siteConfig,
+  hasFeature,
+  onRequirePremium,
   onOpenAccountModal,
   onNotify,
 }: ApiDocsViewProps) {
+  const canPersonalApiKey = hasFeature ? hasFeature('api_personal_key') : true;
   const { keys, limits, loading: loadingKeys, refreshKeys, createKey, revokeKey } = useApiKeys(user);
 
   const isPremiumAccount = Boolean(user && (user.isPremiumActive || user.role === 'admin'));
@@ -284,6 +289,10 @@ export function ApiDocsView({
 
   const handleCreateKey = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canPersonalApiKey) {
+      onRequirePremium?.('api_personal_key');
+      return;
+    }
     setCreatingKey(true);
     const res = await createKey(newKeyName);
     setCreatingKey(false);
@@ -981,7 +990,21 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           </div>
         ) : (
           <div className="space-y-4">
-            {(!apiEnabled || !apiAllowKeyCreation || currentMaxActiveKeys <= 0) && (
+            {!canPersonalApiKey ? (
+              <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--accent-soft)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                  <span>Pembuatan API Key pribadi saat ini termasuk fitur paket Premium.</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onRequirePremium?.('api_personal_key')}
+                  className="btn btn-xs h-7 min-h-0 px-3 rounded-lg ui-btn ui-btn-primary"
+                >
+                  Buka Paket Premium
+                </button>
+              </div>
+            ) : (!apiEnabled || !apiAllowKeyCreation || currentMaxActiveKeys <= 0) && (
               <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-600 dark:text-amber-400">
                 {!apiEnabled
                   ? 'Layanan API sedang dinonaktifkan sementara oleh admin.'
@@ -998,26 +1021,36 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                 value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
                 maxLength={60}
-                disabled={!apiEnabled || !apiAllowKeyCreation || currentMaxActiveKeys <= 0}
+                disabled={
+                  canPersonalApiKey &&
+                  (!apiEnabled || !apiAllowKeyCreation || currentMaxActiveKeys <= 0)
+                }
                 placeholder="Nama kunci, mis. Spreadsheet Gudang atau Website Toko"
                 className="flex-1 h-10 px-3.5 rounded-xl text-sm ui-input"
               />
               <button
                 type="submit"
                 disabled={
-                  creatingKey ||
-                  !apiEnabled ||
-                  !apiAllowKeyCreation ||
-                  currentMaxActiveKeys <= 0 ||
-                  keys.length >= currentMaxActiveKeys
+                  canPersonalApiKey &&
+                  (creatingKey ||
+                    !apiEnabled ||
+                    !apiAllowKeyCreation ||
+                    currentMaxActiveKeys <= 0 ||
+                    keys.length >= currentMaxActiveKeys)
                 }
                 className="btn btn-sm h-10 min-h-0 px-4 rounded-xl ui-btn ui-btn-primary shrink-0"
               >
-                <Plus className="w-4 h-4" aria-hidden="true" />
+                {canPersonalApiKey ? (
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Lock className="w-4 h-4" aria-hidden="true" />
+                )}
                 <span>
-                  {creatingKey
-                    ? 'Membuat...'
-                    : `Buat API Key (${keys.length}/${currentMaxActiveKeys})`}
+                  {!canPersonalApiKey
+                    ? 'Buat API Key · Pro'
+                    : creatingKey
+                      ? 'Membuat...'
+                      : `Buat API Key (${keys.length}/${currentMaxActiveKeys})`}
                 </span>
               </button>
             </form>
