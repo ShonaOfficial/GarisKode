@@ -1,14 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   ChevronDown,
+  Code2,
   Crown,
+  History,
+  LayoutDashboard,
+  LayoutGrid,
   Layers,
+  LogOut,
+  Menu,
   Moon,
   ScanBarcode,
+  ScanLine,
+  Settings,
   ShieldCheck,
   Sparkles,
   User,
+  X,
 } from 'lucide-react';
 import type { AppNotification, AppView, AuthUser, UiTheme } from '../types/barcode';
 import { NotificationsMenu } from './NotificationsMenu';
@@ -25,17 +35,22 @@ interface TopBarProps {
   onMarkAllNotificationsRead: () => void;
   onClearNotifications: () => void;
   user: AuthUser | null;
+  canClaimAdmin: boolean;
   onOpenAccountModal: () => void;
   onOpenPricingModal: () => void;
+  onLogout: () => Promise<void>;
 }
 
-const NAV_ITEMS: { id: AppView; label: string }[] = [
-  { id: 'studio', label: 'Studio' },
-  { id: 'scanner', label: 'Pindai' },
-  { id: 'batch', label: 'Batch' },
-  { id: 'history', label: 'Riwayat' },
-  { id: 'api', label: 'API' },
-  { id: 'guide', label: 'Panduan' },
+const PRIMARY_NAV: { id: AppView; label: string; desc: string; Icon: typeof LayoutGrid }[] = [
+  { id: 'studio', label: 'Studio', desc: 'Generator Barcode 1D & QR Code', Icon: LayoutGrid },
+  { id: 'scanner', label: 'Pindai', desc: 'Kamera langsung & unggah foto', Icon: ScanLine },
+  { id: 'batch', label: 'Batch', desc: 'Buat massal & kartu nama vCard', Icon: Layers },
+  { id: 'api', label: 'API', desc: 'Excel, Google Sheets, HTML & JS', Icon: Code2 },
+];
+
+const SECONDARY_NAV: { id: AppView; label: string; desc: string; Icon: typeof History }[] = [
+  { id: 'history', label: 'Riwayat', desc: 'Desain tersimpan di akun Anda', Icon: History },
+  { id: 'guide', label: 'Panduan', desc: 'Referensi format & standar cetak', Icon: BookOpen },
 ];
 
 const THEME_MENU_ITEMS: {
@@ -68,6 +83,8 @@ const THEME_MENU_ITEMS: {
   },
 ];
 
+type OpenDropdown = 'none' | 'mobile-nav' | 'desktop-more' | 'theme' | 'panel';
+
 export function TopBar({
   activeView,
   onChangeView,
@@ -80,31 +97,33 @@ export function TopBar({
   onMarkAllNotificationsRead,
   onClearNotifications,
   user,
+  canClaimAdmin,
   onOpenAccountModal,
   onOpenPricingModal,
+  onLogout,
 }: TopBarProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<OpenDropdown>('none');
+  const headerRef = useRef<HTMLElement | null>(null);
 
   const activeThemeMeta =
     THEME_MENU_ITEMS.find((item) => item.id === uiTheme) ?? THEME_MENU_ITEMS[0];
   const ActiveThemeIcon = activeThemeMeta.Icon;
 
+  const isSecondaryActive = activeView === 'history' || activeView === 'guide';
+  const isPanelActive = activeView === 'user-panel' || activeView === 'admin';
+
   useEffect(() => {
-    if (!menuOpen) return;
+    if (openDropdown === 'none') return;
 
     const handlePointerDown = (event: MouseEvent) => {
-      if (
-        menuContainerRef.current &&
-        !menuContainerRef.current.contains(event.target as Node)
-      ) {
-        setMenuOpen(false);
+      if (headerRef.current && !headerRef.current.contains(event.target as Node)) {
+        setOpenDropdown('none');
       }
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setMenuOpen(false);
+        setOpenDropdown('none');
       }
     };
 
@@ -114,7 +133,16 @@ export function TopBar({
       document.removeEventListener('mousedown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [menuOpen]);
+  }, [openDropdown]);
+
+  const navigateAndClose = (view: AppView) => {
+    onChangeView(view);
+    setOpenDropdown('none');
+  };
+
+  const toggleMenu = (target: OpenDropdown) => {
+    setOpenDropdown((prev) => (prev === target ? 'none' : target));
+  };
 
   const userInitials = user
     ? user.name
@@ -124,97 +152,213 @@ export function TopBar({
         .join('')
     : '';
 
+  const activeMobileLabel =
+    [...PRIMARY_NAV, ...SECONDARY_NAV].find((item) => item.id === activeView)?.label ||
+    (activeView === 'user-panel'
+      ? 'Panel User'
+      : activeView === 'admin'
+        ? 'Panel Admin'
+        : 'Menu');
+
   return (
-    <header className="relative md:sticky top-0 z-30 ui-header">
-      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-5">
-        {/* Zone 1: Brand mark + gradient wordmark */}
+    <header ref={headerRef} className="sticky top-0 z-40 ui-header">
+      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
+        {/* Zone 1: Brand mark + single-line wordmark */}
         <button
           type="button"
-          onClick={() => onChangeView('studio')}
-          className="inline-flex items-center gap-2 sm:gap-2.5 min-w-0 min-h-[40px] sm:min-h-[44px] font-display text-base sm:text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg cursor-pointer"
+          onClick={() => navigateAndClose('studio')}
+          className="inline-flex items-center gap-2 sm:gap-2.5 min-w-0 min-h-[40px] sm:min-h-[44px] font-display text-base sm:text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg cursor-pointer"
         >
           <span
             aria-hidden="true"
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl ui-well border border-[var(--accent)]/40 inline-flex items-center justify-center shrink-0 shadow-[0_0_16px_-4px_var(--accent)]"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl ui-well border border-[var(--accent)]/35 inline-flex items-center justify-center shrink-0"
           >
             <ScanBarcode className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-[var(--accent-readable)]" />
           </span>
-          <span className="ui-brand-gradient truncate">GarisKode</span>
+          <span className="ui-brand-gradient">GarisKode</span>
         </button>
 
-        {/* Zone 2: Floating Segmented Navigation Capsule on Desktop */}
+        {/* Zone 2 (Desktop): Clean Single-Row Nav + "Lainnya" Dropdown */}
         <nav
           aria-label="Navigasi utama"
           className="hidden md:flex items-center gap-1 p-1 rounded-2xl ui-well"
         >
-          {(user?.role === 'admin'
-            ? [...NAV_ITEMS, { id: 'admin' as AppView, label: 'Admin' }]
-            : NAV_ITEMS
-          ).map((item) => {
+          {PRIMARY_NAV.map((item) => {
             const isActive = activeView === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onChangeView(item.id)}
+                onClick={() => navigateAndClose(item.id)}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs lg:text-[13px] font-semibold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                   isActive
                     ? 'ui-mode-active'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--accent-soft)]/50'
                 }`}
               >
-                {item.id === 'studio' && isActive && (
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                )}
-                {item.id === 'admin' && (
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                )}
                 <span>{item.label}</span>
-                {item.id === 'history' && historyCount > 0 && (
-                  <span
-                    className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold leading-none inline-flex items-center justify-center tabular-nums ${
-                      isActive
-                        ? 'bg-white/20 text-white'
-                        : 'bg-[var(--accent)] text-white'
-                    }`}
-                  >
-                    {historyCount}
-                  </span>
-                )}
               </button>
             );
           })}
-        </nav>
 
-        {/* Zone 3: Theme Switcher + Pro + Notification Bell + User Account */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <div ref={menuContainerRef} className="relative shrink-0">
+          {/* Desktop "Lainnya" Dropdown (Riwayat, Panduan, Paket Pro) */}
+          <div className="relative">
             <button
               type="button"
-              onClick={() => setMenuOpen((prev) => !prev)}
+              onClick={() => toggleMenu('desktop-more')}
               aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              aria-label={`Ganti tema (${activeThemeMeta.label})`}
-              className="btn btn-sm h-9 sm:h-10 min-h-0 px-2 sm:px-3.5 text-xs sm:text-[13px] rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              aria-expanded={openDropdown === 'desktop-more'}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs lg:text-[13px] font-semibold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                isSecondaryActive || openDropdown === 'desktop-more'
+                  ? 'ui-mode-active'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--accent-soft)]/50'
+              }`}
             >
-              <ActiveThemeIcon
-                className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
-                aria-hidden="true"
-              />
-              <span className="hidden sm:inline">{activeThemeMeta.label}</span>
+              <span>Menu Lainnya</span>
               <ChevronDown
-                className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
-                  menuOpen ? 'rotate-180' : ''
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                  openDropdown === 'desktop-more' ? 'rotate-180' : ''
                 }`}
                 aria-hidden="true"
               />
             </button>
 
-            {menuOpen && (
+            {openDropdown === 'desktop-more' && (
+              <div
+                role="menu"
+                aria-label="Menu lainnya"
+                className="absolute left-0 mt-2.5 w-64 ui-dropdown rounded-2xl p-1.5 z-50 animate-fade-in"
+              >
+                <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                  Alat &amp; Referensi
+                </div>
+                {SECONDARY_NAV.map(({ id, label, desc, Icon }) => {
+                  const active = activeView === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => navigateAndClose(id)}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                          active
+                            ? 'ui-btn-primary text-white'
+                            : 'ui-well text-[var(--accent-readable)]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" aria-hidden="true" />
+                      </span>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                          <span>{label}</span>
+                          {id === 'history' && historyCount > 0 && (
+                            <span className="font-mono text-[11px] text-[var(--accent-readable)] tabular-nums">
+                              {historyCount}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">{desc}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+
+                <div className="my-1.5 border-t ui-divider" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenDropdown('none');
+                    onOpenPricingModal();
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                >
+                  <span className="w-8 h-8 rounded-lg ui-well text-[var(--accent-readable)] flex items-center justify-center shrink-0">
+                    <Crown className="w-4 h-4" aria-hidden="true" />
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      {user?.isPremiumActive || user?.role === 'admin'
+                        ? 'Paket Premium Aktif'
+                        : 'Paket Free & Pro'}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      Bandingkan fitur &amp; kuota API
+                    </div>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+        </nav>
+
+        {/* Zone 3: Mobile Navigation Dropdown + Theme (Desktop) + Notifications + Panel User/Admin Dropdown */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Mobile Main Menu Dropdown Trigger (replaces crowded bottom footer bar!) */}
+          <div className="md:hidden">
+            <button
+              type="button"
+              onClick={() => toggleMenu('mobile-nav')}
+              aria-haspopup="menu"
+              aria-expanded={openDropdown === 'mobile-nav'}
+              aria-label="Buka menu navigasi"
+              className={`btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn whitespace-nowrap ${
+                openDropdown === 'mobile-nav'
+                  ? 'ui-btn-primary'
+                  : 'ui-btn-secondary'
+              }`}
+            >
+              {openDropdown === 'mobile-nav' ? (
+                <X className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Menu className="w-4 h-4 shrink-0 text-[var(--accent-readable)]" aria-hidden="true" />
+              )}
+              <span className="max-w-[82px] truncate font-semibold">{activeMobileLabel}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 shrink-0 ${
+                  openDropdown === 'mobile-nav' ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+
+          {/* Desktop Theme Switcher Dropdown */}
+          <div className="relative hidden md:block shrink-0">
+            <button
+              type="button"
+              onClick={() => toggleMenu('theme')}
+              aria-haspopup="menu"
+              aria-expanded={openDropdown === 'theme'}
+              aria-label={`Ganti tema (${activeThemeMeta.label})`}
+              className="btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              <ActiveThemeIcon
+                className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="hidden lg:inline">{activeThemeMeta.shortLabel}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                  openDropdown === 'theme' ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+
+            {openDropdown === 'theme' && (
               <div
                 role="menu"
                 aria-label="Pilih tema antarmuka"
-                className="absolute right-0 mt-2 w-64 ui-dropdown rounded-2xl p-1.5 z-50 animate-fade-in"
+                className="absolute right-0 mt-2.5 w-64 ui-dropdown rounded-2xl p-1.5 z-50 animate-fade-in"
               >
                 <div className="px-3 py-1.5 text-[11px] font-semibold text-[var(--text-muted)]">
                   Gaya Tampilan
@@ -229,7 +373,7 @@ export function TopBar({
                       aria-checked={isSelected}
                       onClick={() => {
                         onChangeTheme(id);
-                        setMenuOpen(false);
+                        setOpenDropdown('none');
                       }}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
                         isSelected
@@ -251,9 +395,7 @@ export function TopBar({
                         <div className="text-xs font-semibold text-[var(--text-primary)]">
                           {label}
                         </div>
-                        <div className="text-[11px] text-[var(--text-muted)] truncate">
-                          {desc}
-                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">{desc}</div>
                       </div>
                       {isSelected && (
                         <Check
@@ -268,27 +410,6 @@ export function TopBar({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenPricingModal}
-            title="Lihat Paket Free vs Premium"
-            aria-label="Lihat Paket Free vs Premium"
-            className={`btn btn-sm w-9 sm:w-auto h-9 sm:h-10 min-h-0 px-0 sm:px-3 text-xs rounded-xl ui-btn whitespace-nowrap shrink-0 ${
-              user?.isPremiumActive || user?.role === 'admin'
-                ? 'ui-btn-secondary border-[var(--accent)]/40 text-[var(--accent-readable)]'
-                : 'ui-btn-secondary'
-            }`}
-          >
-            <Crown className="w-3.5 h-3.5 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">
-              {user?.role === 'admin'
-                ? 'Pro Aktif'
-                : user?.isPremiumActive
-                  ? 'Premium'
-                  : 'Paket Pro'}
-            </span>
-          </button>
-
           <NotificationsMenu
             notifications={notifications}
             unreadCount={unreadNotifications}
@@ -297,41 +418,459 @@ export function TopBar({
             onClearAll={onClearNotifications}
           />
 
-          <button
-            type="button"
-            onClick={onOpenAccountModal}
-            aria-label={user ? `Akun: ${user.name}` : 'Masuk atau buat akun'}
-            title={user ? `${user.name} (${user.email})` : 'Masuk / Buat Akun'}
-            className={`relative h-9 sm:h-10 rounded-xl ui-btn flex items-center justify-center focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
-              user
-                ? 'w-9 sm:w-auto px-0 sm:px-2.5 sm:gap-2 ui-btn-secondary border-[var(--accent)]/40'
-                : 'w-9 sm:w-10 ui-btn-secondary'
-            }`}
-          >
-            {user ? (
-              <>
-                {user.avatarUrl ? (
-                  <img
-                    src={user.avatarUrl}
-                    alt={user.name}
-                    referrerPolicy="no-referrer"
-                    className="w-6 h-6 rounded-lg object-cover shrink-0"
-                  />
-                ) : (
-                  <span className="w-6 h-6 rounded-lg ui-btn-primary text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0">
-                    {userInitials || 'U'}
+          {/* Panel User & Panel Admin Dropdown (Desktop & Mobile) */}
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => toggleMenu('panel')}
+              aria-haspopup="menu"
+              aria-expanded={openDropdown === 'panel'}
+              aria-label={user ? `Menu Panel ${user.name}` : 'Panel User & Masuk'}
+              className={`relative h-10 rounded-xl ui-btn flex items-center justify-center gap-1.5 px-2 sm:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                isPanelActive || openDropdown === 'panel'
+                  ? 'ui-btn-secondary border-[var(--accent)]/55'
+                  : 'ui-btn-secondary'
+              }`}
+            >
+              {user ? (
+                <>
+                  {user.avatarUrl ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.name}
+                      referrerPolicy="no-referrer"
+                      className="w-6 h-6 rounded-lg object-cover shrink-0"
+                    />
+                  ) : (
+                    <span className="w-6 h-6 rounded-lg ui-btn-primary text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0">
+                      {userInitials || 'U'}
+                    </span>
+                  )}
+                  <span className="hidden sm:inline text-xs font-semibold text-[var(--text-primary)] max-w-[92px] truncate">
+                    {user.role === 'admin' ? 'Panel Admin' : user.name.split(' ')[0]}
                   </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                      openDropdown === 'panel' ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </>
+              ) : (
+                <>
+                  <User className="w-4 h-4 text-[var(--text-primary)] shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline text-xs font-semibold text-[var(--text-primary)]">
+                    Panel User
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                      openDropdown === 'panel' ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </>
+              )}
+            </button>
+
+            {openDropdown === 'panel' && (
+              <div
+                role="menu"
+                aria-label="Panel User dan Admin"
+                className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-1.5rem)] ui-dropdown rounded-2xl p-2 z-50 animate-fade-in"
+              >
+                {user ? (
+                  <>
+                    <div className="px-3 py-2.5 mb-1 rounded-xl ui-well">
+                      <div className="text-xs font-bold text-[var(--text-primary)] truncate">
+                        {user.name}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                        {user.email}
+                      </div>
+                      <div className="mt-1 text-[11px] font-semibold text-[var(--accent-readable)]">
+                        {user.role === 'admin'
+                          ? 'Administrator · Akses Penuh'
+                          : user.isPremiumActive
+                            ? 'Anggota Premium'
+                            : 'Akun Gratis'}
+                      </div>
+                    </div>
+
+                    <div className="px-2.5 py-1 text-[11px] font-semibold text-[var(--text-muted)]">
+                      Panel Kontrol
+                    </div>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => navigateAndClose('user-panel')}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                        activeView === 'user-panel'
+                          ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <span className="w-8 h-8 rounded-lg ui-well text-[var(--accent-readable)] flex items-center justify-center shrink-0">
+                        <LayoutDashboard className="w-4 h-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          Panel User
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">
+                          Ringkasan riwayat, QR dinamis &amp; API Key
+                        </div>
+                      </div>
+                    </button>
+
+                    {user.role === 'admin' && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => navigateAndClose('admin')}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer ${
+                          activeView === 'admin'
+                            ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="w-8 h-8 rounded-lg ui-btn-primary text-white flex items-center justify-center shrink-0">
+                          <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[var(--text-primary)]">
+                            Panel Admin
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            Pengguna, paket Pro, SEO &amp; pengaturan situs
+                          </div>
+                        </div>
+                      </button>
+                    )}
+
+                    {user.role !== 'admin' && canClaimAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenDropdown('none');
+                          onOpenAccountModal();
+                        }}
+                        className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        <span className="w-8 h-8 rounded-lg ui-btn-primary text-white flex items-center justify-center shrink-0">
+                          <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[var(--text-primary)]">
+                            Klaim Panel Admin
+                          </div>
+                          <div className="text-[11px] text-[var(--text-muted)] truncate">
+                            Aktifkan akses administrator situs
+                          </div>
+                        </div>
+                      </button>
+                    )}
+
+                    <div className="my-1.5 border-t ui-divider" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenDropdown('none');
+                        onOpenAccountModal();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <Settings className="w-4 h-4 text-[var(--text-muted)]" aria-hidden="true" />
+                      <span>Pengaturan Profil &amp; Sandi</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenDropdown('none');
+                        onOpenPricingModal();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <Crown className="w-4 h-4 text-[var(--accent-readable)]" aria-hidden="true" />
+                      <span>Paket Free &amp; Premium</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenDropdown('none');
+                        void onLogout();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" aria-hidden="true" />
+                      <span>Keluar dari Akun</span>
+                    </button>
+                  </>
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="px-3 py-2 space-y-1">
+                      <div className="text-xs font-bold text-[var(--text-primary)]">
+                        Panel User &amp; Admin
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                        Masuk akun untuk mengakses Panel User, QR Dinamis, API Key pribadi, atau
+                        Panel Admin.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenDropdown('none');
+                        onOpenAccountModal();
+                      }}
+                      className="w-full h-10 px-3 rounded-xl ui-btn ui-btn-primary text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <User className="w-4 h-4" aria-hidden="true" />
+                      <span>Masuk / Daftar Akun</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => navigateAndClose('user-panel')}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <LayoutDashboard className="w-4 h-4 text-[var(--accent-readable)]" aria-hidden="true" />
+                      <span>Lihat Panel User</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenDropdown('none');
+                        onOpenPricingModal();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <Crown className="w-4 h-4 text-[var(--accent-readable)]" aria-hidden="true" />
+                      <span>Paket Free &amp; Premium</span>
+                    </button>
+                  </div>
                 )}
-                <span className="hidden lg:inline text-xs font-semibold text-[var(--text-primary)] max-w-[96px] truncate">
-                  {user.name.split(' ')[0]}
-                </span>
-              </>
-            ) : (
-              <User className="w-4 h-4 text-[var(--text-primary)]" aria-hidden="true" />
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </div>
+
+      {/* Mobile Full-Width Dropdown Menu Panel (clean, high-contrast, never overlaps bottom content!) */}
+      {openDropdown === 'mobile-nav' && (
+        <div
+          role="menu"
+          aria-label="Menu navigasi mobile"
+          className="md:hidden absolute inset-x-3 top-[calc(100%+6px)] ui-dropdown rounded-2xl p-3 z-50 max-h-[calc(100vh-5.5rem)] overflow-y-auto animate-fade-in space-y-3"
+        >
+          {/* Section 1: Main Workspace Features */}
+          <div className="space-y-1">
+            <div className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">
+              Fitur Utama
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {PRIMARY_NAV.map(({ id, label, desc, Icon }) => {
+                const isActive = activeView === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => navigateAndClose(id)}
+                    className={`flex items-center gap-2.5 px-3 py-2.5 min-h-[48px] rounded-xl text-left transition-colors cursor-pointer ${
+                      isActive
+                        ? 'ui-mode-active'
+                        : 'ui-well text-[var(--text-primary)] hover:bg-[var(--accent-soft)]'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        isActive ? 'text-white' : 'text-[var(--accent-readable)]'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold leading-tight truncate">{label}</div>
+                      <div
+                        className={`text-[10px] leading-tight truncate mt-0.5 ${
+                          isActive ? 'text-white/75' : 'text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {desc}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Section 2: Tools & Reference */}
+          <div className="space-y-1 pt-2 border-t ui-divider">
+            <div className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">
+              Alat &amp; Referensi
+            </div>
+            <div className="space-y-1">
+              {SECONDARY_NAV.map(({ id, label, desc, Icon }) => {
+                const isActive = activeView === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => navigateAndClose(id)}
+                    className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-left transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Icon
+                        className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          {label}
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] truncate">{desc}</div>
+                      </div>
+                    </div>
+                    {id === 'history' && historyCount > 0 && (
+                      <span className="font-mono text-xs font-bold text-[var(--accent-readable)] tabular-nums shrink-0">
+                        {historyCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpenDropdown('none');
+                  onOpenPricingModal();
+                }}
+                className="w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-left text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+              >
+                <Crown className="w-4 h-4 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    {user?.isPremiumActive || user?.role === 'admin'
+                      ? 'Paket Premium Aktif'
+                      : 'Paket Free & Pro'}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    Fitur Premium &amp; batas kuota API
+                  </div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Section 3: Panel User & Panel Admin */}
+          <div className="space-y-1 pt-2 border-t ui-divider">
+            <div className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">
+              Panel Kontrol
+            </div>
+            <div className="grid grid-cols-1 gap-1.5">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => navigateAndClose('user-panel')}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-left transition-colors cursor-pointer ${
+                  activeView === 'user-panel'
+                    ? 'bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                    : 'ui-well text-[var(--text-primary)] hover:bg-[var(--accent-soft)]'
+                }`}
+              >
+                <LayoutDashboard
+                  className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
+                  aria-hidden="true"
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[var(--text-primary)]">Panel User</div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    {user
+                      ? `${user.name} · Profil, QR Dinamis & API Key`
+                      : 'Masuk untuk kelola riwayat & API Key'}
+                  </div>
+                </div>
+              </button>
+
+              {user?.role === 'admin' && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => navigateAndClose('admin')}
+                  className={`w-full flex items-center gap-3 px-3 py-2.5 min-h-[44px] rounded-xl text-left transition-colors cursor-pointer ${
+                    activeView === 'admin'
+                      ? 'ui-mode-active'
+                      : 'ui-well text-[var(--text-primary)] hover:bg-[var(--accent-soft)]'
+                  }`}
+                >
+                  <ShieldCheck
+                    className={`w-4 h-4 shrink-0 ${
+                      activeView === 'admin' ? 'text-white' : 'text-[var(--accent-readable)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold">Panel Admin</div>
+                    <div
+                      className={`text-[11px] truncate ${
+                        activeView === 'admin' ? 'text-white/75' : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      Kelola pengguna, paket Pro &amp; SEO situs
+                    </div>
+                  </div>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Section 4: Compact Theme Switcher inside Mobile Dropdown */}
+          <div className="space-y-1.5 pt-2 border-t ui-divider">
+            <div className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">
+              Tema Tampilan
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {THEME_MENU_ITEMS.map(({ id, shortLabel, Icon }) => {
+                const isSelected = uiTheme === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSelected}
+                    onClick={() => onChangeTheme(id)}
+                    className={`flex items-center justify-center gap-1.5 py-2 min-h-[40px] rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'ui-mode-active'
+                        : 'ui-well text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{shortLabel}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </header>
   );
 }

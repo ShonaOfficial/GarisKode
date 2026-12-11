@@ -14,7 +14,15 @@ export type TextAlign = 'left' | 'center' | 'right';
 export type TextPosition = 'bottom' | 'top';
 export type BarcodeFontFamily = 'JetBrains Mono' | 'DM Sans' | 'Plus Jakarta Sans' | 'monospace';
 export type PngScale = 1 | 2 | 4;
-export type AppView = 'studio' | 'scanner' | 'batch' | 'history' | 'api' | 'guide' | 'admin';
+export type AppView =
+  | 'studio'
+  | 'scanner'
+  | 'batch'
+  | 'history'
+  | 'api'
+  | 'guide'
+  | 'user-panel'
+  | 'admin';
 export type UiTheme = 'dark-neon' | 'glass' | 'neumorph';
 export type QrErrorCorrection = 'L' | 'M' | 'Q' | 'H';
 export type QrModuleStyle = 'square' | 'rounded' | 'dots';

@@ -642,6 +642,158 @@ input[type="range"]::-moz-range-thumb {
   display: none !important;
 }
 
+/* ============================================================================
+   SMOOTH FLOATING MOBILE BOTTOM NAVIGATION (HYSTERESIS COLLAPSE PILL)
+   ============================================================================ */
+
+.gk-smooth-nav {
+  position: fixed;
+  bottom: max(20px, calc(12px + env(safe-area-inset-bottom)));
+  height: 64px;
+  background: var(--dropdown-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--dropdown-border);
+  box-shadow: var(--dropdown-shadow);
+  border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px;
+  z-index: 40;
+  transition:
+    width 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+    border-radius 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+    left 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+    transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+    padding 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
+  will-change: width, left, transform;
+  width: calc(100% - 2rem);
+  max-width: 500px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+@media (min-width: 768px) {
+  .gk-smooth-nav {
+    display: none;
+  }
+}
+
+.gk-smooth-nav.collapsed {
+  width: 64px;
+  border-radius: 50%;
+  left: 16px;
+  transform: translateX(0);
+  padding: 0;
+  cursor: pointer;
+}
+
+.gk-smooth-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  flex: 1;
+  min-width: 56px;
+  position: relative;
+  cursor: pointer;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  transition:
+    opacity 0.3s ease,
+    min-width 0.4s ease,
+    flex-grow 0.4s cubic-bezier(0.25, 0.8, 0.25, 1),
+    transform 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.gk-smooth-nav-text {
+  font-size: 11px;
+  font-weight: 500;
+  margin-top: 4px;
+  line-height: 1;
+  transition: opacity 0.2s ease, transform 0.3s ease;
+  white-space: nowrap;
+}
+
+.gk-smooth-icon-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.3s ease;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
+.gk-smooth-nav.collapsed .gk-smooth-nav-item:not(.active) {
+  flex-grow: 0;
+  min-width: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.5);
+}
+
+.gk-smooth-nav.collapsed .gk-smooth-nav-item.active {
+  flex-grow: 1;
+  min-width: 64px;
+  opacity: 1;
+  pointer-events: auto;
+  transform: scale(1);
+}
+
+.gk-smooth-nav.collapsed .gk-smooth-nav-text {
+  opacity: 0;
+  position: absolute;
+  transform: translateY(10px);
+}
+
+.gk-smooth-nav.collapsed .gk-smooth-icon-box {
+  transform: translateY(0) !important;
+}
+
+.gk-smooth-nav-item.active .gk-smooth-icon-box {
+  color: var(--accent-readable);
+}
+
+.gk-smooth-nav-item:not(.active) .gk-smooth-icon-box {
+  color: var(--text-muted);
+}
+
+.gk-smooth-nav-item.active .gk-smooth-nav-text {
+  color: var(--accent-readable);
+  font-weight: 600;
+}
+
+.gk-smooth-nav-item:not(.active) .gk-smooth-nav-text {
+  color: var(--text-muted);
+}
+
+/* Special center Pindai button */
+.gk-smooth-nav-item[data-name="Pindai"] .gk-smooth-icon-box {
+  background-color: var(--accent);
+  color: #ffffff;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  transition: all 0.4s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+
+.gk-smooth-nav-item[data-name="Pindai"]:not(.active) .gk-smooth-icon-box {
+  background-color: var(--well-bg);
+  color: var(--text-muted);
+}
+
+.gk-smooth-nav.collapsed .gk-smooth-nav-item[data-name="Pindai"] .gk-smooth-icon-box {
+  width: 48px;
+  height: 48px;
+  background-color: var(--accent-soft);
+  color: var(--accent-readable);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
