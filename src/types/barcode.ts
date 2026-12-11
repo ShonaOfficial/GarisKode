@@ -16,6 +16,7 @@ export type BarcodeFontFamily = 'JetBrains Mono' | 'DM Sans' | 'Plus Jakarta San
 export type PngScale = 1 | 2 | 4;
 export type AppView =
   | 'studio'
+  | 'qris'
   | 'scanner'
   | 'batch'
   | 'history'

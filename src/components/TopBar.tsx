@@ -12,6 +12,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  QrCode,
   ScanBarcode,
   ScanLine,
   Settings,
@@ -44,6 +45,7 @@ interface TopBarProps {
 
 const PRIMARY_NAV: { id: AppView; label: string; desc: string; Icon: typeof LayoutGrid }[] = [
   { id: 'studio', label: 'Studio', desc: 'Generator Barcode 1D & QR Code', Icon: LayoutGrid },
+  { id: 'qris', label: 'QRIS', desc: 'Percantik desain QRIS toko', Icon: QrCode },
   { id: 'scanner', label: 'Pindai', desc: 'Kamera langsung & unggah foto', Icon: ScanLine },
   { id: 'batch', label: 'Batch', desc: 'Buat massal & kartu nama vCard', Icon: Layers },
   { id: 'api', label: 'API', desc: 'Excel, Google Sheets, HTML & JS', Icon: Code2 },
@@ -681,8 +683,9 @@ export function TopBar({
               Fitur Utama
             </div>
             <div className="grid grid-cols-2 gap-1.5">
-              {PRIMARY_NAV.map(({ id, label, desc, Icon }) => {
+              {PRIMARY_NAV.map(({ id, label, desc, Icon }, index) => {
                 const isActive = activeView === id;
+                const spanFull = PRIMARY_NAV.length % 2 === 1 && index === PRIMARY_NAV.length - 1;
                 return (
                   <button
                     key={id}
@@ -690,6 +693,8 @@ export function TopBar({
                     role="menuitem"
                     onClick={() => navigateAndClose(id)}
                     className={`flex items-center gap-2.5 px-3 py-2.5 min-h-[48px] rounded-xl text-left transition-colors cursor-pointer ${
+                      spanFull ? 'col-span-2 ' : ''
+                    }${
                       isActive
                         ? 'ui-mode-active'
                         : 'ui-well text-[var(--text-primary)] hover:bg-[var(--accent-soft)]'

@@ -13,6 +13,7 @@ import { GuideView } from './components/GuideView';
 import { HistoryView } from './components/HistoryView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PricingModal } from './components/PricingModal';
+import { QrisDesignerView } from './components/QrisDesignerView';
 import { ScannerView } from './components/ScannerView';
 import { SmoothBottomNav } from './components/SmoothBottomNav';
 import { StudioView } from './components/StudioView';
@@ -36,6 +37,7 @@ import type {
 } from './types/barcode';
 import type { RenderResult } from './utils/barcodeEngine';
 import { hasFeatureAccess } from './utils/featureAccess';
+import type { QrisParsedData } from './utils/qrisParser';
 
 interface ToastState {
   id: number;
@@ -98,6 +100,7 @@ export default function App() {
   const [config, setConfig] = useState<BarcodeConfig>(DEFAULT_BARCODE_CONFIG);
   const [pngScale, setPngScale] = useState<PngScale>(2);
   const [autoTestScanner, setAutoTestScanner] = useState(false);
+  const [activeQrisData, setActiveQrisData] = useState<QrisParsedData | null>(null);
   const [resolvedDynamicSlug, setResolvedDynamicSlug] = useState<string | null>(null);
   const [resolvedDynamicLink, setResolvedDynamicLink] =
     useState<PublicDynamicQrResolution | null>(null);
@@ -354,6 +357,18 @@ export default function App() {
     setActiveView('scanner');
   }, []);
 
+  const handleOpenQrisDesigner = useCallback(
+    (parsedQris: QrisParsedData) => {
+      setActiveQrisData(parsedQris);
+      setActiveView('qris');
+      notify(
+        `QRIS ${parsedQris.merchantName} siap didesain ulang dengan tampilan modern.`,
+        'success'
+      );
+    },
+    [notify]
+  );
+
   const handleStartGoogleLogin = useCallback(() => {
     setGoogleResetFlowActive(false);
     void auth.startGoogleLogin({
@@ -456,6 +471,14 @@ export default function App() {
           />
         )}
 
+        {activeView === 'qris' && (
+          <QrisDesignerView
+            initialQris={activeQrisData}
+            onQrisLoaded={setActiveQrisData}
+            onNotify={notify}
+          />
+        )}
+
         {activeView === 'scanner' && (
           <ScannerView
             studioConfig={config}
@@ -464,6 +487,7 @@ export default function App() {
             onApplyClonedConfig={handleApplyClonedConfig}
             onUseScannedInStudio={handleUseScannedInStudio}
             onOpenDynamicSlug={handleTestDynamicScan}
+            onOpenQrisDesigner={handleOpenQrisDesigner}
             hasFeature={hasFeature}
             onRequirePremium={handleRequirePremium}
             onNotify={notify}
@@ -572,6 +596,13 @@ export default function App() {
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               Studio
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('qris')}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              Desain QRIS
             </button>
             <button
               type="button"
