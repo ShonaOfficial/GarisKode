@@ -153,10 +153,10 @@ export default function App() {
 
   // Guard Admin view if session signs out or role changes
   useEffect(() => {
-    if (activeView === 'admin' && !auth.loading && auth.user?.role !== 'admin') {
+    if (activeView === 'admin' && !auth.isAuthLoading && auth.user?.role !== 'admin') {
       setActiveView('studio');
     }
-  }, [activeView, auth.loading, auth.user]);
+  }, [activeView, auth.isAuthLoading, auth.user]);
 
   // Initialize AdSense slot push safely when banner slot is enabled
   useEffect(() => {
@@ -428,6 +428,7 @@ export default function App() {
           void clearNotifications();
         }}
         user={auth.user}
+        isAuthLoading={auth.isAuthLoading}
         canClaimAdmin={auth.canClaimAdmin}
         onOpenAccountModal={() => setAccountModalOpen(true)}
         onOpenPricingModal={handleOpenPricing}
@@ -465,6 +466,7 @@ export default function App() {
             onOpenScannerTest={handleOpenScannerTest}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             isSignedIn={Boolean(auth.user)}
+            isAuthLoading={auth.isAuthLoading}
             hasFeature={hasFeature}
             onRequirePremium={handleRequirePremium}
             onNotify={notify}
@@ -526,6 +528,7 @@ export default function App() {
         {activeView === 'api' && (
           <ApiDocsView
             user={auth.user}
+            isAuthLoading={auth.isAuthLoading}
             canonicalOrigin={siteConfig.canonicalUrl}
             siteConfig={siteConfig}
             hasFeature={hasFeature}
@@ -545,6 +548,7 @@ export default function App() {
         {activeView === 'user-panel' && (
           <UserPanelView
             user={auth.user}
+            isAuthLoading={auth.isAuthLoading}
             canClaimAdmin={auth.canClaimAdmin}
             historyItems={historyItems}
             dynamicLinks={dynamicLinks}
@@ -557,7 +561,29 @@ export default function App() {
           />
         )}
 
-        {activeView === 'admin' && auth.user?.role === 'admin' && (
+        {activeView === 'admin' && auth.isAuthLoading && (
+          <section
+            aria-busy="true"
+            aria-label="Memuat Panel Admin"
+            className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-5 animate-pulse"
+          >
+            <div className="ui-panel rounded-2xl p-6 space-y-3">
+              <div className="h-4 w-36 rounded bg-[var(--well-bg)]" />
+              <div className="h-7 w-64 rounded bg-[var(--well-bg)]" />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="ui-panel rounded-2xl p-5 h-36 space-y-3">
+                  <div className="h-3.5 w-28 rounded bg-[var(--well-bg)]" />
+                  <div className="h-7 w-20 rounded bg-[var(--well-bg)]" />
+                  <div className="h-3 w-full rounded bg-[var(--well-bg)]" />
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {activeView === 'admin' && !auth.isAuthLoading && auth.user?.role === 'admin' && (
           <AdminView
             currentUserEmail={auth.user.email}
             storageMode={auth.storageMode}
@@ -636,7 +662,7 @@ export default function App() {
             >
               Panel User
             </button>
-            {auth.user?.role === 'admin' && (
+            {!auth.isAuthLoading && auth.user?.role === 'admin' && (
               <button
                 type="button"
                 onClick={() => setActiveView('admin')}
@@ -660,6 +686,7 @@ export default function App() {
           setGoogleResetFlowActive(false);
         }}
         user={auth.user}
+        isAuthLoading={auth.isAuthLoading}
         canClaimAdmin={auth.canClaimAdmin}
         canResetViaGoogle={auth.canResetViaGoogle}
         googleResetFlowActive={googleResetFlowActive}
@@ -698,6 +725,7 @@ export default function App() {
           setLockedFeatureKey(null);
         }}
         user={auth.user}
+        isAuthLoading={auth.isAuthLoading}
         featureAccess={siteConfig.featureAccess}
         premiumPackages={siteConfig.premiumPackages}
         paymentContactNote={siteConfig.paymentContactNote}

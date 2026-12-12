@@ -16,6 +16,7 @@ import type { AppNotification } from '../types/barcode';
 interface NotificationsMenuProps {
   notifications: AppNotification[];
   unreadCount: number;
+  isAuthLoading?: boolean;
   onMarkAsRead: (id: string) => void;
   onMarkAllRead: () => void;
   onClearAll: () => void;
@@ -63,6 +64,7 @@ function NotificationIcon({
 export function NotificationsMenu({
   notifications,
   unreadCount,
+  isAuthLoading = false,
   onMarkAsRead,
   onMarkAllRead,
   onClearAll,
@@ -109,7 +111,7 @@ export function NotificationsMenu({
         }`}
       >
         <Bell className="w-4 h-4 text-[var(--text-primary)]" aria-hidden="true" />
-        {unreadCount > 0 && (
+        {!isAuthLoading && unreadCount > 0 && (
           <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--accent)] text-white text-[10px] font-bold leading-none flex items-center justify-center tabular-nums shadow-sm">
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
@@ -161,7 +163,19 @@ export function NotificationsMenu({
           </div>
 
           <div className="max-h-[340px] overflow-y-auto ui-dropdown-scroll divide-y ui-divider">
-            {notifications.length === 0 ? (
+            {isAuthLoading ? (
+              <div className="p-4 space-y-3" aria-busy="true" aria-label="Memuat notifikasi">
+                {[0, 1].map((idx) => (
+                  <div key={idx} className="flex items-start gap-3 animate-pulse">
+                    <div className="w-8 h-8 rounded-xl bg-[var(--well-bg)] shrink-0" />
+                    <div className="flex-1 space-y-1.5 pt-0.5">
+                      <div className="h-3 w-32 rounded bg-[var(--well-bg)]" />
+                      <div className="h-2.5 w-full rounded bg-[var(--well-bg)]" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : notifications.length === 0 ? (
               <div className="px-5 py-9 text-center">
                 <Bell
                   className="w-7 h-7 text-[var(--text-muted)] mx-auto mb-2 opacity-60"

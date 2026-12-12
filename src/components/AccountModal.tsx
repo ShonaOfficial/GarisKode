@@ -20,6 +20,7 @@ interface AccountModalProps {
   open: boolean;
   onClose: () => void;
   user: AuthUser | null;
+  isAuthLoading?: boolean;
   canClaimAdmin: boolean;
   canResetViaGoogle: boolean;
   googleResetFlowActive: boolean;
@@ -66,6 +67,7 @@ export function AccountModal({
   open,
   onClose,
   user,
+  isAuthLoading = false,
   canClaimAdmin,
   canResetViaGoogle,
   googleResetFlowActive,
@@ -352,17 +354,19 @@ export function AccountModal({
     onStartGoogleReset();
   };
 
-  const headerTitle = user
-    ? googleResetFlowActive && canResetViaGoogle
-      ? 'Buat Kata Sandi Baru'
-      : 'Akun Pengguna'
-    : authTab === 'login'
-      ? 'Masuk ke GarisKode'
-      : authTab === 'register'
-        ? 'Buat Akun Baru'
-        : authTab === 'forgot'
-          ? 'Lupa Kata Sandi'
-          : 'Atur Ulang Kata Sandi';
+  const headerTitle = isAuthLoading
+    ? 'Memeriksa Sesi Akun'
+    : user
+      ? googleResetFlowActive && canResetViaGoogle
+        ? 'Buat Kata Sandi Baru'
+        : 'Akun Pengguna'
+      : authTab === 'login'
+        ? 'Masuk ke GarisKode'
+        : authTab === 'register'
+          ? 'Buat Akun Baru'
+          : authTab === 'forgot'
+            ? 'Lupa Kata Sandi'
+            : 'Atur Ulang Kata Sandi';
 
   return (
     <div
@@ -405,7 +409,25 @@ export function AccountModal({
           </button>
         </div>
 
-        {user && googleResetFlowActive && canResetViaGoogle ? (
+        {isAuthLoading ? (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Memeriksa sesi akun"
+            className="p-5 space-y-4 animate-pulse"
+          >
+            <div className="ui-well rounded-2xl p-4 flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-2xl bg-[var(--panel-bg)] shrink-0" />
+              <div className="flex-1 space-y-2">
+                <div className="h-4 w-36 rounded bg-[var(--panel-bg)]" />
+                <div className="h-3 w-48 rounded bg-[var(--panel-bg)]" />
+              </div>
+            </div>
+            <div className="h-11 rounded-xl bg-[var(--well-bg)]" />
+            <div className="h-11 rounded-xl bg-[var(--well-bg)]" />
+            <div className="h-11 rounded-xl bg-[var(--well-bg)]" />
+          </div>
+        ) : user && googleResetFlowActive && canResetViaGoogle ? (
           <div className="p-5 space-y-4">
             <div className="ui-well rounded-2xl p-4 flex items-center gap-3.5 border border-emerald-500/30">
               {user.avatarUrl ? (

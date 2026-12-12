@@ -20,6 +20,7 @@ import type { AppView, AuthUser, DynamicQrLink, SavedBarcodeItem } from '../type
 
 interface UserPanelViewProps {
   user: AuthUser | null;
+  isAuthLoading: boolean;
   canClaimAdmin: boolean;
   historyItems: SavedBarcodeItem[];
   dynamicLinks: DynamicQrLink[];
@@ -46,6 +47,7 @@ function formatExpiryDate(iso: string | null): string {
 
 export function UserPanelView({
   user,
+  isAuthLoading,
   canClaimAdmin,
   historyItems,
   dynamicLinks,
@@ -74,6 +76,77 @@ export function UserPanelView({
     await onLogout();
     onNotify('Anda telah keluar dari akun.', 'success');
   };
+
+  if (isAuthLoading) {
+    return (
+      <section
+        aria-busy="true"
+        aria-label="Memuat Panel User"
+        className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 animate-pulse"
+      >
+        <div className="ui-panel rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-14 h-14 rounded-2xl bg-[var(--well-bg)] shrink-0" />
+            <div className="space-y-2 min-w-0">
+              <div className="h-3 w-36 rounded bg-[var(--well-bg)]" />
+              <div className="h-6 w-48 max-w-full rounded-lg bg-[var(--well-bg)]" />
+              <div className="h-3.5 w-44 max-w-full rounded bg-[var(--well-bg)]" />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="h-10 w-32 rounded-xl bg-[var(--well-bg)]" />
+            <div className="h-10 w-28 rounded-xl bg-[var(--well-bg)]" />
+            <div className="h-10 w-24 rounded-xl bg-[var(--well-bg)]" />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="ui-panel rounded-2xl p-5 flex flex-col justify-between gap-4 min-h-[148px]"
+            >
+              <div className="space-y-2">
+                <div className="h-3 w-28 rounded bg-[var(--well-bg)]" />
+                <div className="h-7 w-16 rounded-lg bg-[var(--well-bg)]" />
+                <div className="h-3 w-full rounded bg-[var(--well-bg)]" />
+              </div>
+              <div className="h-3.5 w-24 rounded bg-[var(--well-bg)]" />
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-7 ui-panel rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="space-y-1.5">
+                <div className="h-4 w-44 rounded bg-[var(--well-bg)]" />
+                <div className="h-3 w-64 max-w-full rounded bg-[var(--well-bg)]" />
+              </div>
+              <div className="h-8 w-20 rounded-xl bg-[var(--well-bg)]" />
+            </div>
+            <div className="space-y-3 pt-2 border-t ui-divider">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="h-12 rounded-xl bg-[var(--well-bg)]" />
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 ui-panel rounded-2xl p-5 sm:p-6 space-y-4">
+            <div className="space-y-1.5">
+              <div className="h-4 w-40 rounded bg-[var(--well-bg)]" />
+              <div className="h-3 w-56 max-w-full rounded bg-[var(--well-bg)]" />
+            </div>
+            <div className="space-y-2.5 pt-2 border-t ui-divider">
+              {[0, 1, 2, 3].map((idx) => (
+                <div key={idx} className="h-12 rounded-xl bg-[var(--well-bg)]" />
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   if (!user) {
     return (

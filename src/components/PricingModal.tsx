@@ -27,6 +27,7 @@ interface PricingModalProps {
   open: boolean;
   onClose: () => void;
   user: AuthUser | null;
+  isAuthLoading?: boolean;
   featureAccess: FeatureAccessMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
@@ -39,6 +40,7 @@ export function PricingModal({
   open,
   onClose,
   user,
+  isAuthLoading = false,
   featureAccess,
   premiumPackages,
   paymentContactNote,
@@ -61,7 +63,9 @@ export function PricingModal({
   const safeContactHref = getSafeExternalUrl(paymentContactUrl);
   const freeFeatures = FEATURE_CATALOG.filter((f) => featureAccess[f.key] !== 'premium');
   const premiumFeatures = FEATURE_CATALOG.filter((f) => featureAccess[f.key] === 'premium');
-  const planStatusText = formatRemainingPlanLabel(user);
+  const planStatusText = isAuthLoading
+    ? 'Memeriksa status akun...'
+    : formatRemainingPlanLabel(user);
   const isUserPremium = Boolean(user && (user.role === 'admin' || user.isPremiumActive));
 
   return (
@@ -118,7 +122,7 @@ export function PricingModal({
                   </p>
                 </div>
               </div>
-              {!user && (
+              {!isAuthLoading && !user && (
                 <button
                   type="button"
                   onClick={() => {
@@ -243,8 +247,9 @@ export function PricingModal({
                     ) : (
                       <button
                         type="button"
+                        disabled={isAuthLoading}
                         onClick={() => {
-                          if (!user) {
+                          if (!isAuthLoading && !user) {
                             onClose();
                             onOpenAccountModal();
                           }
@@ -254,7 +259,13 @@ export function PricingModal({
                         }`}
                       >
                         <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{user ? 'Hubungi Admin untuk Aktivasi' : 'Masuk untuk Aktivasi'}</span>
+                        <span>
+                          {isAuthLoading
+                            ? 'Memeriksa sesi...'
+                            : user
+                              ? 'Hubungi Admin untuk Aktivasi'
+                              : 'Masuk untuk Aktivasi'}
+                        </span>
                       </button>
                     )}
                     </div>
@@ -333,7 +344,7 @@ export function PricingModal({
               )}
             </p>
             <div className="flex items-center gap-2 shrink-0">
-              {!user && (
+              {!isAuthLoading && !user && (
                 <button
                   type="button"
                   onClick={() => {
