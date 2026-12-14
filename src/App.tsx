@@ -409,7 +409,7 @@ export default function App() {
   }, [auth, notify, refreshNotifications]);
 
   return (
-    <div className="min-h-screen flex flex-col text-[var(--text-primary)]">
+    <div className="min-h-screen flex flex-col overflow-x-clip text-[var(--text-primary)]">
       <TopBar
         activeView={activeView}
         onChangeView={setActiveView}
@@ -552,6 +552,10 @@ export default function App() {
             onEditDynamicSlug={handleEditDynamicInStudio}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             onOpenPricingModal={handleOpenPricing}
+            onVoucherRedeemed={async (message) => {
+              await auth.refreshSession();
+              notify(message, 'success');
+            }}
             onLogout={auth.logout}
             onNotify={notify}
           />
@@ -704,6 +708,10 @@ export default function App() {
         paymentContactUrl={siteConfig.paymentContactUrl}
         lockedFeatureKey={lockedFeatureKey}
         onOpenAccountModal={() => setAccountModalOpen(true)}
+        onVoucherRedeemed={async (message) => {
+          await auth.refreshSession();
+          notify(message, 'success');
+        }}
       />
 
       {/* Dynamic QR Redirect / Live Resolver Modal */}

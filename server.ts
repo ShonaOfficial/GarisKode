@@ -11,6 +11,7 @@ import {
   D1ConfigError,
   adminRevokeApiKeyById,
   canUserClaimFirstAdmin,
+  claimVoucherRedemptionAtomic,
   clearUserBarcodes,
   clearUserNotifications,
   countAdminUsers,
@@ -18,21 +19,27 @@ import {
   createPasswordResetRecord,
   createUserApiKey,
   createUserNotification,
+  createVoucherRecords,
   deleteUserBarcode,
   deleteUserDynamicLink,
+  deleteVoucherRecord,
   findDynamicLinkById,
   findDynamicLinkBySlug,
   findUserApiKeyById,
   findUserByEmail,
   findUserById,
+  findVoucherByCode,
+  findVoucherById,
   getApiKeySealSecret,
   getPdfFileById,
   getSiteSettings,
+  hasUserRedeemedVoucher,
   isCloudflareD1Configured,
   isEnvPinnedAdmin,
   isValidPdfFileId,
   listAllActiveApiKeysForAdmin,
   listAllUsers,
+  listAllVouchers,
   listDynamicLinkEvents,
   listUserApiKeys,
   listUserDynamicLinkEvents,
@@ -53,6 +60,7 @@ import {
   updateUserPasswordHash,
   updateUserRole,
   updateUserSubscription,
+  updateVoucherRecord,
   upsertGoogleUser,
   upsertUserDynamicLink,
   verifyAndConsumePasswordReset,
@@ -60,6 +68,20 @@ import {
   type StoredApiKeyRecord,
   type StoredDynamicLinkRecord,
 } from './server/cloudflareStore.ts';
+import {
+  buildVoucherPreview,
+  evaluateVoucherForRedemption,
+  generateVoucherCode,
+  normalizeVoucherCode,
+  sanitizeVoucherBatchCount,
+  sanitizeVoucherExpiresAt,
+  sanitizeVoucherMaxUses,
+  sanitizeVoucherNote,
+  sanitizeVoucherPackageIds,
+  sanitizeVoucherPrefix,
+  toVoucherSummary,
+  validateVoucherCode,
+} from './server/voucherHelpers.ts';
 import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 import {
   buildDynamicAnalyticsReport,
@@ -2628,6 +2650,424 @@ app.patch('/api/admin/users/:id/subscription', requireAllowedOrigin, async (req,
     console.error('Update user subscription error:', err);
     res.status(500).json({
       error: err instanceof D1ConfigError ? err.message : 'Gagal memperbarui paket pengguna.',
+    });
+  }
+});
+
+// ============================================================================
+// VOUCHER MANAGEMENT (ADMIN) & VOUCHER REDEMPTION (USER)
+// ============================================================================
+
+const voucherAttemptBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkVoucherRedeemRateLimit(userId: string): boolean {
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const maxAttempts = 15;
+  const current = voucherAttemptBuckets.get(userId);
+  if (!current || current.resetAt <= now) {
+    voucherAttemptBuckets.set(userId, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (current.count >= maxAttempts) {
+    return false;
+  }
+  current.count += 1;
+  return true;
+}
+
+app.get('/api/admin/vouchers', async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+
+    const settings = await getSiteSettings();
+    const { vouchers, redemptionsByVoucherId } = await listAllVouchers();
+    const summaries = vouchers.map((v) =>
+      toVoucherSummary(v, settings.premiumPackages, redemptionsByVoucherId.get(v.id) ?? [])
+    );
+
+    const stats = {
+      total: summaries.length,
+      active: summaries.filter((v) => v.status === 'active').length,
+      expired: summaries.filter((v) => v.status === 'expired').length,
+      exhausted: summaries.filter((v) => v.status === 'exhausted').length,
+      disabled: summaries.filter((v) => v.status === 'disabled').length,
+      totalRedemptions: summaries.reduce((sum, v) => sum + v.usedCount, 0),
+    };
+
+    res.json({ vouchers: summaries, stats });
+  } catch (err) {
+    console.error('List admin vouchers error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memuat daftar voucher.',
+    });
+  }
+});
+
+app.post('/api/admin/vouchers', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+
+    const body = (req.body || {}) as {
+      mode?: unknown;
+      code?: unknown;
+      prefix?: unknown;
+      quantity?: unknown;
+      applicablePackageIds?: unknown;
+      maxUses?: unknown;
+      expiresAt?: unknown;
+      note?: unknown;
+    };
+
+    const settings = await getSiteSettings();
+    const pkgCheck = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
+    if (!pkgCheck.ok) {
+      res.status(400).json({ error: pkgCheck.error });
+      return;
+    }
+
+    const usesCheck = sanitizeVoucherMaxUses(body.maxUses);
+    if (!usesCheck.ok) {
+      res.status(400).json({ error: usesCheck.error });
+      return;
+    }
+
+    const expCheck = sanitizeVoucherExpiresAt(body.expiresAt, true);
+    if (!expCheck.ok) {
+      res.status(400).json({ error: expCheck.error });
+      return;
+    }
+
+    const note = sanitizeVoucherNote(body.note);
+    const mode = body.mode === 'auto' ? 'auto' : 'manual';
+
+    const codesToCreate: string[] = [];
+    if (mode === 'manual') {
+      const codeCheck = validateVoucherCode(body.code);
+      if (!codeCheck.ok) {
+        res.status(400).json({ error: codeCheck.error });
+        return;
+      }
+      const existing = await findVoucherByCode(codeCheck.code);
+      if (existing) {
+        res.status(409).json({
+          error: `Kode voucher "${codeCheck.code}" sudah terdaftar. Gunakan kode lain.`,
+        });
+        return;
+      }
+      codesToCreate.push(codeCheck.code);
+    } else {
+      const quantity = sanitizeVoucherBatchCount(body.quantity);
+      const prefix = sanitizeVoucherPrefix(body.prefix);
+      const seen = new Set<string>();
+      for (let i = 0; i < quantity; i++) {
+        let candidate = '';
+        for (let attempt = 0; attempt < 10; attempt++) {
+          const generated = generateVoucherCode(prefix);
+          if (seen.has(generated)) continue;
+          const dup = await findVoucherByCode(generated);
+          if (!dup) {
+            candidate = generated;
+            break;
+          }
+        }
+        if (!candidate) {
+          res.status(500).json({ error: 'Gagal menghasilkan kode voucher unik. Coba lagi.' });
+          return;
+        }
+        seen.add(candidate);
+        codesToCreate.push(candidate);
+      }
+    }
+
+    const created = await createVoucherRecords(
+      codesToCreate.map((code) => ({
+        code,
+        applicablePackageIds: pkgCheck.packageIds,
+        maxUses: usesCheck.maxUses,
+        expiresAt: expCheck.expiresAt,
+        active: true,
+        note,
+        createdBy: admin.email,
+      }))
+    );
+
+    const summaries = created.map((v) => toVoucherSummary(v, settings.premiumPackages, []));
+    res.status(201).json({ vouchers: summaries, createdCount: summaries.length });
+  } catch (err) {
+    console.error('Create admin voucher error:', err);
+    const msg = err instanceof Error ? err.message : 'Gagal membuat voucher.';
+    const status = msg.includes('sudah digunakan') ? 409 : 500;
+    res.status(status).json({
+      error: err instanceof D1ConfigError ? err.message : msg,
+    });
+  }
+});
+
+app.patch('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const voucherId = req.params['id'];
+    if (!voucherId) {
+      res.status(400).json({ error: 'ID voucher tidak valid.' });
+      return;
+    }
+
+    const existing = await findVoucherById(voucherId);
+    if (!existing) {
+      res.status(404).json({ error: 'Voucher tidak ditemukan.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      applicablePackageIds?: unknown;
+      maxUses?: unknown;
+      expiresAt?: unknown;
+      active?: unknown;
+      note?: unknown;
+    };
+
+    const settings = await getSiteSettings();
+    const patch: {
+      applicablePackageIds?: string[];
+      maxUses?: number;
+      expiresAt?: string;
+      active?: boolean;
+      note?: string;
+    } = {};
+
+    if (body.applicablePackageIds !== undefined) {
+      const pkgCheck = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
+      if (!pkgCheck.ok) {
+        res.status(400).json({ error: pkgCheck.error });
+        return;
+      }
+      patch.applicablePackageIds = pkgCheck.packageIds;
+    }
+
+    if (body.maxUses !== undefined) {
+      const usesCheck = sanitizeVoucherMaxUses(body.maxUses);
+      if (!usesCheck.ok) {
+        res.status(400).json({ error: usesCheck.error });
+        return;
+      }
+      if (usesCheck.maxUses < existing.usedCount) {
+        res.status(400).json({
+          error: `Kuota maksimal tidak boleh lebih kecil dari jumlah yang sudah dipakai (${existing.usedCount} user).`,
+        });
+        return;
+      }
+      patch.maxUses = usesCheck.maxUses;
+    }
+
+    if (body.expiresAt !== undefined) {
+      const expCheck = sanitizeVoucherExpiresAt(body.expiresAt, false);
+      if (!expCheck.ok) {
+        res.status(400).json({ error: expCheck.error });
+        return;
+      }
+      patch.expiresAt = expCheck.expiresAt;
+    }
+
+    if (typeof body.active === 'boolean') {
+      patch.active = body.active;
+    }
+
+    if (body.note !== undefined) {
+      patch.note = sanitizeVoucherNote(body.note);
+    }
+
+    const updated = await updateVoucherRecord(voucherId, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'Voucher tidak ditemukan.' });
+      return;
+    }
+
+    res.json({ voucher: toVoucherSummary(updated, settings.premiumPackages) });
+  } catch (err) {
+    console.error('Update admin voucher error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memperbarui voucher.',
+    });
+  }
+});
+
+app.delete('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
+  try {
+    const admin = await requireAdminUser(req, res);
+    if (!admin) return;
+    const voucherId = req.params['id'];
+    if (!voucherId) {
+      res.status(400).json({ error: 'ID voucher tidak valid.' });
+      return;
+    }
+
+    const deleted = await deleteVoucherRecord(voucherId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Voucher tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete admin voucher error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal menghapus voucher.',
+    });
+  }
+});
+
+app.post('/api/vouchers/preview', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Masuk akun terlebih dahulu untuk memeriksa voucher.' });
+      return;
+    }
+
+    if (!checkVoucherRedeemRateLimit(user.id)) {
+      res.status(429).json({
+        error: 'Terlalu banyak percobaan cek voucher. Coba lagi beberapa menit lagi.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { code?: unknown; packageId?: unknown };
+    const code = normalizeVoucherCode(body.code);
+    if (!code || code.length < 4 || code.length > 32) {
+      res.status(400).json({ error: 'Masukkan kode voucher yang valid.' });
+      return;
+    }
+
+    const voucher = await findVoucherByCode(code);
+    const settings = await getSiteSettings();
+    const alreadyRedeemed = voucher ? await hasUserRedeemedVoucher(voucher.id, user.id) : false;
+
+    const evaluated = evaluateVoucherForRedemption({
+      voucher,
+      allPackages: settings.premiumPackages,
+      requestedPackageId: typeof body.packageId === 'string' ? body.packageId : null,
+      alreadyRedeemedByUser: alreadyRedeemed,
+      requirePackageWhenMultiple: false,
+    });
+
+    if (!evaluated.ok) {
+      res.status(evaluated.statusCode).json({ error: evaluated.error });
+      return;
+    }
+
+    res.json({
+      preview: buildVoucherPreview(
+        evaluated.voucher,
+        evaluated.eligiblePackages,
+        evaluated.selectedPackage
+      ),
+    });
+  } catch (err) {
+    console.error('Preview voucher error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal memeriksa kode voucher.',
+    });
+  }
+});
+
+app.post('/api/vouchers/redeem', requireAllowedOrigin, async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Masuk akun terlebih dahulu untuk menukarkan voucher.' });
+      return;
+    }
+
+    if (!checkVoucherRedeemRateLimit(user.id)) {
+      res.status(429).json({
+        error: 'Terlalu banyak percobaan penukaran voucher. Coba lagi beberapa menit lagi.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as { code?: unknown; packageId?: unknown };
+    const code = normalizeVoucherCode(body.code);
+    if (!code || code.length < 4 || code.length > 32) {
+      res.status(400).json({ error: 'Masukkan kode voucher yang valid.' });
+      return;
+    }
+
+    const voucher = await findVoucherByCode(code);
+    const settings = await getSiteSettings();
+    const alreadyRedeemed = voucher ? await hasUserRedeemedVoucher(voucher.id, user.id) : false;
+
+    const evaluated = evaluateVoucherForRedemption({
+      voucher,
+      allPackages: settings.premiumPackages,
+      requestedPackageId: typeof body.packageId === 'string' ? body.packageId : null,
+      alreadyRedeemedByUser: alreadyRedeemed,
+      requirePackageWhenMultiple: true,
+    });
+
+    if (!evaluated.ok || !evaluated.selectedPackage) {
+      res.status(evaluated.ok ? 400 : evaluated.statusCode).json({
+        error: evaluated.ok
+          ? 'Pilih paket tujuan terlebih dahulu untuk menukarkan voucher ini.'
+          : evaluated.error,
+      });
+      return;
+    }
+
+    const chosenPkg = evaluated.selectedPackage;
+    const claimResult = await claimVoucherRedemptionAtomic({
+      voucherId: evaluated.voucher.id,
+      userId: user.id,
+      userEmail: user.email,
+      userName: user.name,
+      packageId: chosenPkg.id,
+      packageName: chosenPkg.name,
+      durationValue: chosenPkg.durationValue,
+      durationUnit: chosenPkg.durationUnit,
+    });
+
+    if (!claimResult.ok) {
+      res.status(claimResult.statusCode).json({ error: claimResult.error });
+      return;
+    }
+
+    const isExistingLifetime = user.planTier === 'premium' && !user.premiumExpiresAt;
+    let nextExpiresAt: string | null = null;
+    if (!isExistingLifetime) {
+      const extendFrom = user.planTier === 'premium' ? user.premiumExpiresAt : null;
+      nextExpiresAt = calculatePremiumExpirationIso({
+        durationValue: chosenPkg.durationValue,
+        durationUnit: chosenPkg.durationUnit,
+        lifetime: false,
+        extendFrom,
+      });
+    }
+
+    const updatedUser = await updateUserSubscription(user.id, 'premium', nextExpiresAt);
+    if (!updatedUser) {
+      res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
+      return;
+    }
+
+    const durationText = formatDurationLabel(chosenPkg.durationValue, chosenPkg.durationUnit);
+    await createUserNotification(updatedUser.id, {
+      title: 'Voucher Berhasil Ditukarkan',
+      message: `Voucher ${evaluated.voucher.code} aktif! Paket ${chosenPkg.name} (${durationText}) ditambahkan ke akun Anda.`,
+      tone: 'success',
+      category: 'account',
+    });
+
+    res.json({
+      user: toPublicUser(updatedUser),
+      redemption: claimResult.redemption,
+      message: `Voucher ${evaluated.voucher.code} berhasil ditukarkan untuk ${chosenPkg.name} (${durationText}).`,
+    });
+  } catch (err) {
+    console.error('Redeem voucher error:', err);
+    res.status(500).json({
+      error: err instanceof D1ConfigError ? err.message : 'Gagal menukarkan kode voucher.',
     });
   }
 });

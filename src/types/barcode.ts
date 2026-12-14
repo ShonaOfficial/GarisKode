@@ -399,4 +399,58 @@ export interface AppNotification {
   createdAt: string;
 }
 
+export type VoucherStatus = 'active' | 'expired' | 'exhausted' | 'disabled';
+
+export interface VoucherRedemptionRecord {
+  id: string;
+  voucherId: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  packageId: string;
+  packageName: string;
+  durationValue: number;
+  durationUnit: DurationUnit;
+  redeemedAt: string;
+}
+
+export interface AdminVoucherItem {
+  id: string;
+  code: string;
+  applicablePackageIds: string[];
+  maxUses: number;
+  usedCount: number;
+  expiresAt: string;
+  active: boolean;
+  note: string;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  status: VoucherStatus;
+  remainingUses: number;
+  isExpired: boolean;
+  isExhausted: boolean;
+  packageLabels: string[];
+  redemptions?: VoucherRedemptionRecord[];
+}
+
+export interface VoucherPreviewResult {
+  code: string;
+  expiresAt: string;
+  remainingUses: number;
+  maxUses: number;
+  note: string;
+  applicablePackageIds: string[];
+  eligiblePackages: Array<{
+    id: string;
+    name: string;
+    durationValue: number;
+    durationUnit: DurationUnit;
+    durationLabel: string;
+    priceIdr: number;
+  }>;
+  autoSelectedPackageId: string | null;
+}
+
+
 

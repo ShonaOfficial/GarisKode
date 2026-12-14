@@ -18,6 +18,7 @@ import {
 import { useApiKeys } from '../hooks/useApiKeys';
 import type { AppView, AuthUser, DynamicQrLink, SavedBarcodeItem } from '../types/barcode';
 import { DailyScanChartCard } from './DailyScanChartCard';
+import { VoucherRedeemBox } from './VoucherRedeemBox';
 
 interface UserPanelViewProps {
   user: AuthUser | null;
@@ -28,6 +29,7 @@ interface UserPanelViewProps {
   onEditDynamicSlug: (slug: string) => void;
   onOpenAccountModal: () => void;
   onOpenPricingModal: () => void;
+  onVoucherRedeemed: (message: string) => Promise<void> | void;
   onLogout: () => Promise<void>;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -54,6 +56,7 @@ export function UserPanelView({
   onEditDynamicSlug,
   onOpenAccountModal,
   onOpenPricingModal,
+  onVoucherRedeemed,
   onLogout,
   onNotify,
 }: UserPanelViewProps) {
@@ -297,6 +300,14 @@ export function UserPanelView({
           </button>
         </div>
       </div>
+
+      {/* Voucher Redemption Card */}
+      <VoucherRedeemBox
+        user={user}
+        onOpenAccountModal={onOpenAccountModal}
+        onRedeemed={onVoucherRedeemed}
+        surface="panel"
+      />
 
       {/* Daily Scan Statistics Visualization */}
       <DailyScanChartCard

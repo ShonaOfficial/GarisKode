@@ -1,10 +1,11 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Crown,
   ExternalLink,
   Lock,
   Sparkles,
+  Ticket,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import {
 } from '../../server/planHelpers';
 import type { AuthUser } from '../types/barcode';
 import { formatRemainingPlanLabel, getSafeExternalUrl } from '../utils/featureAccess';
+import { VoucherRedeemBox } from './VoucherRedeemBox';
 
 interface PricingModalProps {
   open: boolean;
@@ -33,6 +35,7 @@ interface PricingModalProps {
   paymentContactUrl: string;
   lockedFeatureKey: FeatureKey | null;
   onOpenAccountModal: () => void;
+  onVoucherRedeemed: (message: string) => Promise<void> | void;
 }
 
 export function PricingModal({
@@ -45,9 +48,19 @@ export function PricingModal({
   paymentContactUrl,
   lockedFeatureKey,
   onOpenAccountModal,
+  onVoucherRedeemed,
 }: PricingModalProps) {
+  const [selectedVoucherPkg, setSelectedVoucherPkg] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const voucherBoxRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSelectedVoucherPkg(null);
+      return;
+    }
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -228,41 +241,73 @@ export function PricingModal({
                         )}
                       </div>
 
-                    {safeContactHref ? (
-                      <a
-                        href={safeContactHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`w-full btn h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn no-underline ${
-                          pkg.highlighted ? 'ui-btn-primary' : 'ui-btn-secondary'
-                        }`}
-                      >
-                        <span>Pilih {pkg.name}</span>
-                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                      </a>
-                    ) : (
+                    <div className="space-y-2">
+                      {safeContactHref ? (
+                        <a
+                          href={safeContactHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`w-full btn h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn no-underline ${
+                            pkg.highlighted ? 'ui-btn-primary' : 'ui-btn-secondary'
+                          }`}
+                        >
+                          <span>Pilih {pkg.name}</span>
+                          <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!user) {
+                              onClose();
+                              onOpenAccountModal();
+                            }
+                          }}
+                          className={`w-full btn h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ${
+                            pkg.highlighted ? 'ui-btn-primary' : 'ui-btn-secondary'
+                          }`}
+                        >
+                          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{user ? 'Hubungi Admin untuk Aktivasi' : 'Masuk untuk Aktivasi'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
-                          if (!user) {
-                            onClose();
-                            onOpenAccountModal();
-                          }
+                          setSelectedVoucherPkg({ id: pkg.id, name: pkg.name });
+                          voucherBoxRef.current?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'nearest',
+                          });
                         }}
-                        className={`w-full btn h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ${
-                          pkg.highlighted ? 'ui-btn-primary' : 'ui-btn-secondary'
-                        }`}
+                        className="w-full h-8 px-3 rounded-lg text-[11px] font-semibold text-[var(--accent-readable)] hover:bg-[var(--accent-soft)] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{user ? 'Hubungi Admin untuk Aktivasi' : 'Masuk untuk Aktivasi'}</span>
+                        <Ticket className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Pakai Voucher untuk Paket Ini</span>
                       </button>
-                    )}
+                    </div>
                     </div>
                   );
                 })}
               </div>
             </div>
           )}
+
+          {/* Voucher Redemption Box */}
+          <div ref={voucherBoxRef}>
+            <VoucherRedeemBox
+              user={user}
+              preferredPackageId={selectedVoucherPkg?.id ?? null}
+              preferredPackageName={selectedVoucherPkg?.name ?? null}
+              onClearPreferredPackage={() => setSelectedVoucherPkg(null)}
+              onOpenAccountModal={() => {
+                onClose();
+                onOpenAccountModal();
+              }}
+              onRedeemed={onVoucherRedeemed}
+              compact
+            />
+          </div>
 
           {/* Live Feature Breakdown: Free vs Premium */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t ui-divider">

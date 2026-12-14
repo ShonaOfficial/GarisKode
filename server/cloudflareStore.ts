@@ -16,6 +16,13 @@ import {
   type DynamicLinkEventRecord,
 } from './dynamicQrHelpers.ts';
 import { getSessionSigningSecret } from './oauthHelpers.ts';
+import {
+  normalizeVoucherCode,
+  parseStoredPackageIdsJson,
+  type StoredVoucherRecord,
+  type VoucherRedemptionRecord,
+} from './voucherHelpers.ts';
+import type { DurationUnit } from './planHelpers.ts';
 
 export type UserRole = 'admin' | 'user';
 
@@ -137,6 +144,8 @@ interface LocalStoreSchema {
   apiKeys?: StoredApiKeyRecord[];
   passwordResets?: StoredPasswordResetRecord[];
   siteSettings?: SiteSettingsRecord | null;
+  vouchers?: StoredVoucherRecord[];
+  voucherRedemptions?: VoucherRedemptionRecord[];
 }
 
 const DATA_DIR = path.resolve('.data');
@@ -540,6 +549,42 @@ async function ensureD1Schema(): Promise<void> {
       await executeD1Query(
         'CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash)'
       );
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS vouchers (
+          id TEXT PRIMARY KEY,
+          code TEXT NOT NULL UNIQUE,
+          applicable_package_ids TEXT NOT NULL DEFAULT '[]',
+          max_uses INTEGER NOT NULL DEFAULT 1,
+          used_count INTEGER NOT NULL DEFAULT 0,
+          expires_at TEXT NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          note TEXT NOT NULL DEFAULT '',
+          created_by TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `);
+      await executeD1Query(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code)'
+      );
+      await executeD1Query(`
+        CREATE TABLE IF NOT EXISTS voucher_redemptions (
+          id TEXT PRIMARY KEY,
+          voucher_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          user_email TEXT NOT NULL DEFAULT '',
+          user_name TEXT NOT NULL DEFAULT '',
+          package_id TEXT NOT NULL,
+          package_name TEXT NOT NULL,
+          duration_value INTEGER NOT NULL DEFAULT 1,
+          duration_unit TEXT NOT NULL DEFAULT 'months',
+          redeemed_at TEXT NOT NULL,
+          UNIQUE(voucher_id, user_id)
+        )
+      `);
+      await executeD1Query(
+        'CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_voucher ON voucher_redemptions(voucher_id, redeemed_at DESC)'
+      );
     })().catch((err) => {
       d1SchemaPromise = null;
       throw err;
@@ -561,6 +606,8 @@ function readLocalStore(): LocalStoreSchema {
         apiKeys: [],
         passwordResets: [],
         siteSettings: null,
+        vouchers: [],
+        voucherRedemptions: [],
       };
     }
     const raw = fs.readFileSync(LOCAL_STORE_PATH, 'utf8');
@@ -575,6 +622,8 @@ function readLocalStore(): LocalStoreSchema {
       apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       siteSettings: parsed.siteSettings ?? null,
+      vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
+      voucherRedemptions: Array.isArray(parsed.voucherRedemptions) ? parsed.voucherRedemptions : [],
     };
   } catch {
     return {
@@ -587,6 +636,8 @@ function readLocalStore(): LocalStoreSchema {
       apiKeys: [],
       passwordResets: [],
       siteSettings: null,
+      vouchers: [],
+      voucherRedemptions: [],
     };
   }
 }
@@ -2450,3 +2501,437 @@ export async function adminRevokeApiKeyById(keyId: string): Promise<boolean> {
   }
   return found;
 }
+
+// ============================================================================
+// VOUCHER MANAGEMENT & ATOMIC REDEMPTION
+// ============================================================================
+
+interface D1VoucherRow {
+  id: string;
+  code: string;
+  applicable_package_ids: string;
+  max_uses: number;
+  used_count: number;
+  expires_at: string;
+  active: number;
+  note: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface D1VoucherRedemptionRow {
+  id: string;
+  voucher_id: string;
+  user_id: string;
+  user_email: string;
+  user_name: string;
+  package_id: string;
+  package_name: string;
+  duration_value: number;
+  duration_unit: string;
+  redeemed_at: string;
+}
+
+function mapD1Voucher(row: D1VoucherRow): StoredVoucherRecord {
+  return {
+    id: row.id,
+    code: row.code,
+    applicablePackageIds: parseStoredPackageIdsJson(row.applicable_package_ids),
+    maxUses: Math.max(1, Number(row.max_uses) || 1),
+    usedCount: Math.max(0, Number(row.used_count) || 0),
+    expiresAt: row.expires_at,
+    active: Boolean(row.active),
+    note: row.note || '',
+    createdBy: row.created_by ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapD1VoucherRedemption(row: D1VoucherRedemptionRow): VoucherRedemptionRecord {
+  const unit: DurationUnit =
+    row.duration_unit === 'days' || row.duration_unit === 'years' ? row.duration_unit : 'months';
+  return {
+    id: row.id,
+    voucherId: row.voucher_id,
+    userId: row.user_id,
+    userEmail: row.user_email || '',
+    userName: row.user_name || '',
+    packageId: row.package_id,
+    packageName: row.package_name,
+    durationValue: Math.max(1, Number(row.duration_value) || 1),
+    durationUnit: unit,
+    redeemedAt: row.redeemed_at,
+  };
+}
+
+export async function listAllVouchers(): Promise<{
+  vouchers: StoredVoucherRecord[];
+  redemptionsByVoucherId: Map<string, VoucherRedemptionRecord[]>;
+}> {
+  const redemptionsByVoucherId = new Map<string, VoucherRedemptionRecord[]>();
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1VoucherRow>(
+      `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+       FROM vouchers
+       ORDER BY created_at DESC
+       LIMIT 500`
+    );
+    const redemptionRows = await executeD1Query<D1VoucherRedemptionRow>(
+      `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at
+       FROM voucher_redemptions
+       ORDER BY redeemed_at DESC
+       LIMIT 1000`
+    );
+    for (const r of redemptionRows) {
+      const mapped = mapD1VoucherRedemption(r);
+      const list = redemptionsByVoucherId.get(mapped.voucherId) ?? [];
+      list.push(mapped);
+      redemptionsByVoucherId.set(mapped.voucherId, list);
+    }
+    return {
+      vouchers: rows.map(mapD1Voucher),
+      redemptionsByVoucherId,
+    };
+  }
+
+  const store = readLocalStore();
+  const vouchers = [...(store.vouchers ?? [])].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
+  const redemptions = [...(store.voucherRedemptions ?? [])].sort((a, b) =>
+    b.redeemedAt.localeCompare(a.redeemedAt)
+  );
+  for (const r of redemptions) {
+    const list = redemptionsByVoucherId.get(r.voucherId) ?? [];
+    list.push(r);
+    redemptionsByVoucherId.set(r.voucherId, list);
+  }
+  return { vouchers, redemptionsByVoucherId };
+}
+
+export async function findVoucherByCode(rawCode: string): Promise<StoredVoucherRecord | null> {
+  const code = normalizeVoucherCode(rawCode);
+  if (!code) return null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1VoucherRow>(
+      `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+       FROM vouchers
+       WHERE code = ?
+       LIMIT 1`,
+      [code]
+    );
+    return rows[0] ? mapD1Voucher(rows[0]) : null;
+  }
+
+  const store = readLocalStore();
+  return (store.vouchers ?? []).find((v) => v.code === code) ?? null;
+}
+
+export async function findVoucherById(voucherId: string): Promise<StoredVoucherRecord | null> {
+  if (!voucherId) return null;
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<D1VoucherRow>(
+      `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+       FROM vouchers
+       WHERE id = ?
+       LIMIT 1`,
+      [voucherId]
+    );
+    return rows[0] ? mapD1Voucher(rows[0]) : null;
+  }
+
+  const store = readLocalStore();
+  return (store.vouchers ?? []).find((v) => v.id === voucherId) ?? null;
+}
+
+export async function hasUserRedeemedVoucher(
+  voucherId: string,
+  userId: string
+): Promise<boolean> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = await executeD1Query<{ id: string }>(
+      'SELECT id FROM voucher_redemptions WHERE voucher_id = ? AND user_id = ? LIMIT 1',
+      [voucherId, userId]
+    );
+    return Boolean(rows[0]);
+  }
+
+  const store = readLocalStore();
+  return (store.voucherRedemptions ?? []).some(
+    (r) => r.voucherId === voucherId && r.userId === userId
+  );
+}
+
+export async function createVoucherRecords(
+  items: Array<{
+    code: string;
+    applicablePackageIds: string[];
+    maxUses: number;
+    expiresAt: string;
+    active: boolean;
+    note: string;
+    createdBy: string | null;
+  }>
+): Promise<StoredVoucherRecord[]> {
+  const now = new Date().toISOString();
+  const created: StoredVoucherRecord[] = items.map((item) => ({
+    id: `vch_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    code: normalizeVoucherCode(item.code),
+    applicablePackageIds: [...item.applicablePackageIds],
+    maxUses: item.maxUses,
+    usedCount: 0,
+    expiresAt: item.expiresAt,
+    active: item.active,
+    note: item.note,
+    createdBy: item.createdBy,
+    createdAt: now,
+    updatedAt: now,
+  }));
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    for (const v of created) {
+      await executeD1Query(
+        `INSERT INTO vouchers (id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+        [
+          v.id,
+          v.code,
+          JSON.stringify(v.applicablePackageIds),
+          v.maxUses,
+          v.expiresAt,
+          v.active ? 1 : 0,
+          v.note,
+          v.createdBy,
+          v.createdAt,
+          v.updatedAt,
+        ]
+      );
+    }
+    return created;
+  }
+
+  const store = readLocalStore();
+  const existingCodes = new Set((store.vouchers ?? []).map((v) => v.code));
+  for (const v of created) {
+    if (existingCodes.has(v.code)) {
+      throw new Error(`Kode voucher ${v.code} sudah digunakan.`);
+    }
+    existingCodes.add(v.code);
+  }
+  store.vouchers = [...created, ...(store.vouchers ?? [])];
+  writeLocalStore(store);
+  return created;
+}
+
+export async function updateVoucherRecord(
+  voucherId: string,
+  patch: {
+    applicablePackageIds?: string[];
+    maxUses?: number;
+    expiresAt?: string;
+    active?: boolean;
+    note?: string;
+  }
+): Promise<StoredVoucherRecord | null> {
+  const existing = await findVoucherById(voucherId);
+  if (!existing) return null;
+
+  const updated: StoredVoucherRecord = {
+    ...existing,
+    applicablePackageIds:
+      patch.applicablePackageIds !== undefined
+        ? [...patch.applicablePackageIds]
+        : existing.applicablePackageIds,
+    maxUses: patch.maxUses !== undefined ? patch.maxUses : existing.maxUses,
+    expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt,
+    active: patch.active !== undefined ? patch.active : existing.active,
+    note: patch.note !== undefined ? patch.note : existing.note,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    await executeD1Query(
+      `UPDATE vouchers
+       SET applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        JSON.stringify(updated.applicablePackageIds),
+        updated.maxUses,
+        updated.expiresAt,
+        updated.active ? 1 : 0,
+        updated.note,
+        updated.updatedAt,
+        voucherId,
+      ]
+    );
+    return updated;
+  }
+
+  const store = readLocalStore();
+  store.vouchers = (store.vouchers ?? []).map((v) => (v.id === voucherId ? updated : v));
+  writeLocalStore(store);
+  return updated;
+}
+
+export async function deleteVoucherRecord(voucherId: string): Promise<boolean> {
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const existing = await findVoucherById(voucherId);
+    if (!existing) return false;
+    await executeD1Query('DELETE FROM voucher_redemptions WHERE voucher_id = ?', [voucherId]);
+    await executeD1Query('DELETE FROM vouchers WHERE id = ?', [voucherId]);
+    return true;
+  }
+
+  const store = readLocalStore();
+  const prevLen = (store.vouchers ?? []).length;
+  store.vouchers = (store.vouchers ?? []).filter((v) => v.id !== voucherId);
+  if (store.vouchers.length === prevLen) return false;
+  store.voucherRedemptions = (store.voucherRedemptions ?? []).filter(
+    (r) => r.voucherId !== voucherId
+  );
+  writeLocalStore(store);
+  return true;
+}
+
+export async function claimVoucherRedemptionAtomic(params: {
+  voucherId: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  packageId: string;
+  packageName: string;
+  durationValue: number;
+  durationUnit: DurationUnit;
+}): Promise<
+  | { ok: true; redemption: VoucherRedemptionRecord }
+  | { ok: false; statusCode: number; error: string }
+> {
+  const now = new Date().toISOString();
+  const redemption: VoucherRedemptionRecord = {
+    id: `vr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+    voucherId: params.voucherId,
+    userId: params.userId,
+    userEmail: params.userEmail,
+    userName: params.userName,
+    packageId: params.packageId,
+    packageName: params.packageName,
+    durationValue: params.durationValue,
+    durationUnit: params.durationUnit,
+    redeemedAt: now,
+  };
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    // 1. Insert redemption first (UNIQUE(voucher_id, user_id) atomically blocks same-user replays)
+    try {
+      await executeD1Query(
+        `INSERT INTO voucher_redemptions (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          redemption.id,
+          redemption.voucherId,
+          redemption.userId,
+          redemption.userEmail,
+          redemption.userName,
+          redemption.packageId,
+          redemption.packageName,
+          redemption.durationValue,
+          redemption.durationUnit,
+          redemption.redeemedAt,
+        ]
+      );
+    } catch {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Akun Anda sudah pernah menukarkan voucher ini.',
+      };
+    }
+
+    // 2. Atomically increment used_count only if active, not expired, and below max_uses
+    const updatedRows = await executeD1Query<{ id: string }>(
+      `UPDATE vouchers
+       SET used_count = used_count + 1, updated_at = ?
+       WHERE id = ? AND active = 1 AND used_count < max_uses AND expires_at > ?
+       RETURNING id`,
+      [now, params.voucherId, now]
+    );
+
+    if (!updatedRows[0]) {
+      await executeD1Query('DELETE FROM voucher_redemptions WHERE id = ?', [redemption.id]).catch(
+        () => undefined
+      );
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Voucher sudah hangus, dinonaktifkan, atau kuota penggunanya telah habis.',
+      };
+    }
+
+    return { ok: true, redemption };
+  }
+
+  // Local JSON store atomic update
+  const store = readLocalStore();
+  const list = store.vouchers ?? [];
+  const redemptions = store.voucherRedemptions ?? [];
+
+  if (redemptions.some((r) => r.voucherId === params.voucherId && r.userId === params.userId)) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'Akun Anda sudah pernah menukarkan voucher ini.',
+    };
+  }
+
+  const idx = list.findIndex((v) => v.id === params.voucherId);
+  if (idx === -1) {
+    return { ok: false, statusCode: 404, error: 'Kode voucher tidak ditemukan.' };
+  }
+  const target = list[idx];
+  const expMs = Date.parse(target.expiresAt);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Voucher ini sudah hangus (melewati masa berlaku).',
+    };
+  }
+  if (!target.active) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Voucher ini sedang dinonaktifkan oleh Admin.',
+    };
+  }
+  if (target.usedCount >= target.maxUses) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'Kuota pengguna untuk voucher ini sudah habis.',
+    };
+  }
+
+  list[idx] = {
+    ...target,
+    usedCount: target.usedCount + 1,
+    updatedAt: now,
+  };
+  store.vouchers = list;
+  store.voucherRedemptions = [redemption, ...redemptions];
+  writeLocalStore(store);
+  return { ok: true, redemption };
+}
+

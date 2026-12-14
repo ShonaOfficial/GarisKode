@@ -15,6 +15,7 @@ import {
   Search,
   SearchCheck,
   ShieldCheck,
+  Ticket,
   Trash2,
   Users,
   X,
@@ -49,6 +50,7 @@ import type {
 import { parseApiJson } from '../utils/apiClient';
 import { formatRemainingPlanLabel } from '../utils/featureAccess';
 import { ThemedSelect } from './ThemedSelect';
+import { AdminVoucherPanel } from './AdminVoucherPanel';
 
 interface AdminViewProps {
   currentUserEmail: string;
@@ -57,7 +59,7 @@ interface AdminViewProps {
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
 
-type AdminSectionTab = 'plans' | 'api' | 'users' | 'adsense' | 'search' | 'seo';
+type AdminSectionTab = 'plans' | 'vouchers' | 'api' | 'users' | 'adsense' | 'search' | 'seo';
 
 interface AdminApiKeyRow {
   id: string;
@@ -682,6 +684,7 @@ export function AdminView({
         {(
           [
             { id: 'plans', label: 'Paket & Akses Fitur', Icon: Crown },
+            { id: 'vouchers', label: 'Voucher Promo', Icon: Ticket },
             { id: 'api', label: 'Pengaturan API', Icon: Code2 },
             { id: 'users', label: 'Pengguna & Masa Aktif', Icon: Users },
             { id: 'adsense', label: 'AdSense & ads.txt', Icon: Megaphone },
@@ -1269,6 +1272,13 @@ export function AdminView({
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === 'vouchers' && (
+            <AdminVoucherPanel
+              premiumPackages={settings.premiumPackages}
+              onNotify={onNotify}
+            />
           )}
 
           {activeTab === 'adsense' && (
