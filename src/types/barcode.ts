@@ -214,6 +214,25 @@ export interface DynamicQrAnalyticsReport {
   }>;
 }
 
+export interface UserDailyScanSummary {
+  days: number;
+  startDate: string;
+  endDate: string;
+  selectedLinkId: string | null;
+  activeLinksCount: number;
+  totalScans: number;
+  totalViews: number;
+  periodScans: number;
+  periodViews: number;
+  todayScans: number;
+  todayViews: number;
+  averageDailyScans: number;
+  trendPercent: number | null;
+  peakDay: DynamicAnalyticsDailyPoint | null;
+  daily: DynamicAnalyticsDailyPoint[];
+  devices: DynamicAnalyticsBreakdownItem[];
+}
+
 export interface SavedBarcodeItem {
   id: string;
   label: string;

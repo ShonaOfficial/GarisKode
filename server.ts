@@ -35,6 +35,7 @@ import {
   listAllUsers,
   listDynamicLinkEvents,
   listUserApiKeys,
+  listUserDynamicLinkEvents,
   listUserDynamicLinks,
   listUserNotifications,
   listUserSavedBarcodes,
@@ -62,10 +63,12 @@ import {
 import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 import {
   buildDynamicAnalyticsReport,
+  buildUserDailyScanSummary,
   evaluateDynamicLinkAvailability,
   hashDynamicPin,
   parseStoredBioJson,
   parseUserAgentSummary,
+  resolveSummaryDateWindow,
   sanitizeBioPageData,
   sanitizeExpiresAt,
   sanitizeMaxScans,
@@ -1617,6 +1620,70 @@ app.post('/api/dynamic-links', requireAllowedOrigin, async (req, res) => {
     res.status(500).json({
       error: err instanceof D1ConfigError ? err.message : 'Gagal menyimpan QR Dinamis.',
     });
+  }
+});
+
+app.get('/api/dynamic-links/analytics/summary', async (req, res) => {
+  try {
+    const user = await resolveAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Masuk akun untuk melihat statistik pemindaian harian Anda.' });
+      return;
+    }
+
+    const windowResult = resolveSummaryDateWindow({
+      days: req.query['days'],
+      startDate: req.query['startDate'],
+      endDate: req.query['endDate'],
+    });
+    if (!windowResult.ok) {
+      res.status(400).json({ error: windowResult.error });
+      return;
+    }
+
+    const rawLinkId =
+      typeof req.query['linkId'] === 'string' && req.query['linkId'].trim()
+        ? req.query['linkId'].trim()
+        : null;
+
+    if (rawLinkId && rawLinkId.length > 80) {
+      res.status(400).json({ error: 'ID QR Dinamis tidak valid.' });
+      return;
+    }
+
+    const userLinks = await listUserDynamicLinks(user.id);
+    let scopedLinks = userLinks;
+    if (rawLinkId) {
+      const matched = userLinks.find((item) => item.id === rawLinkId);
+      if (!matched) {
+        res.status(404).json({ error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' });
+        return;
+      }
+      scopedLinks = [matched];
+    }
+
+    const events = await listUserDynamicLinkEvents(user.id, windowResult.days, rawLinkId, {
+      startIso: windowResult.startIso,
+      endIso: windowResult.endIso,
+    });
+    const totalScans = scopedLinks.reduce((sum, item) => sum + (item.scanCount || 0), 0);
+    const totalViews = scopedLinks.reduce((sum, item) => sum + (item.viewCount || 0), 0);
+    const activeLinksCount = scopedLinks.filter((item) => item.active).length;
+
+    const summary = buildUserDailyScanSummary({
+      days: windowResult.days,
+      startDate: windowResult.startDate,
+      endDate: windowResult.endDate,
+      selectedLinkId: rawLinkId,
+      activeLinksCount,
+      totalScans,
+      totalViews,
+      events,
+    });
+    res.json({ summary });
+  } catch (err) {
+    console.error('Dynamic links daily summary error:', err);
+    res.status(500).json({ error: 'Gagal memuat statistik pemindaian harian.' });
   }
 });
 

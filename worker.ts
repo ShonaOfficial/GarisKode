@@ -29,10 +29,12 @@ import {
 } from './server/codeApiRenderer.ts';
 import {
   buildDynamicAnalyticsReport,
+  buildUserDailyScanSummary,
   evaluateDynamicLinkAvailability,
   hashDynamicPin,
   parseStoredBioJson,
   parseUserAgentSummary,
+  resolveSummaryDateWindow,
   sanitizeBioPageData,
   sanitizeExpiresAt,
   sanitizeMaxScans,
@@ -3041,6 +3043,120 @@ export default {
               lastViewedAt: null,
             },
           });
+        }
+
+        if (method === 'GET' && pathname === '/api/dynamic-links/analytics/summary') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Masuk akun untuk melihat statistik pemindaian harian Anda.' },
+              401
+            );
+          }
+
+          const windowResult = resolveSummaryDateWindow({
+            days: url.searchParams.get('days'),
+            startDate: url.searchParams.get('startDate'),
+            endDate: url.searchParams.get('endDate'),
+          });
+          if (!windowResult.ok) {
+            return jsonResponse({ error: windowResult.error }, 400);
+          }
+
+          const rawLinkId = (url.searchParams.get('linkId') || '').trim() || null;
+          if (rawLinkId && rawLinkId.length > 80) {
+            return jsonResponse({ error: 'ID QR Dinamis tidak valid.' }, 400);
+          }
+
+          await ensureSchema(env);
+          const linkRows = await runD1<WorkerD1DynamicRow>(
+            env,
+            `SELECT ${WORKER_DYNAMIC_COLUMNS}
+             FROM dynamic_links
+             WHERE user_id = ?
+             ORDER BY updated_at DESC
+             LIMIT 100`,
+            [user.id]
+          );
+
+          let scopedLinks = linkRows;
+          if (rawLinkId) {
+            const matched = linkRows.find((row) => row.id === rawLinkId);
+            if (!matched) {
+              return jsonResponse(
+                { error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' },
+                404
+              );
+            }
+            scopedLinks = [matched];
+          }
+
+          const evRows = rawLinkId
+            ? await runD1<{
+                id: string;
+                link_id: string;
+                event_type: string;
+                device_type: string;
+                os: string;
+                browser: string;
+                created_at: string;
+              }>(
+                env,
+                `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
+                 FROM dynamic_link_events e
+                 INNER JOIN dynamic_links l ON l.id = e.link_id
+                 WHERE l.user_id = ? AND e.link_id = ? AND e.created_at >= ? AND e.created_at <= ?
+                 ORDER BY e.created_at DESC
+                 LIMIT 5000`,
+                [user.id, rawLinkId, windowResult.startIso, windowResult.endIso]
+              )
+            : await runD1<{
+                id: string;
+                link_id: string;
+                event_type: string;
+                device_type: string;
+                os: string;
+                browser: string;
+                created_at: string;
+              }>(
+                env,
+                `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
+                 FROM dynamic_link_events e
+                 INNER JOIN dynamic_links l ON l.id = e.link_id
+                 WHERE l.user_id = ? AND e.created_at >= ? AND e.created_at <= ?
+                 ORDER BY e.created_at DESC
+                 LIMIT 5000`,
+                [user.id, windowResult.startIso, windowResult.endIso]
+              );
+
+          const events: DynamicLinkEventRecord[] = evRows.map((row) => ({
+            id: row.id,
+            linkId: row.link_id,
+            eventType: row.event_type === 'view' ? 'view' : 'scan',
+            deviceType:
+              row.device_type === 'mobile' || row.device_type === 'tablet'
+                ? row.device_type
+                : 'desktop',
+            os: row.os || 'Lainnya',
+            browser: row.browser || 'Lainnya',
+            createdAt: row.created_at,
+          }));
+
+          const totalScans = scopedLinks.reduce((sum, item) => sum + (Number(item.scan_count) || 0), 0);
+          const totalViews = scopedLinks.reduce((sum, item) => sum + (Number(item.view_count) || 0), 0);
+          const activeLinksCount = scopedLinks.filter((item) => Boolean(item.active)).length;
+
+          const summary = buildUserDailyScanSummary({
+            days: windowResult.days,
+            startDate: windowResult.startDate,
+            endDate: windowResult.endDate,
+            selectedLinkId: rawLinkId,
+            activeLinksCount,
+            totalScans,
+            totalViews,
+            events,
+          });
+          return jsonResponse({ summary });
         }
 
         if (

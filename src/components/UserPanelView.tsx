@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useApiKeys } from '../hooks/useApiKeys';
 import type { AppView, AuthUser, DynamicQrLink, SavedBarcodeItem } from '../types/barcode';
+import { DailyScanChartCard } from './DailyScanChartCard';
 
 interface UserPanelViewProps {
   user: AuthUser | null;
@@ -297,6 +298,13 @@ export function UserPanelView({
         </div>
       </div>
 
+      {/* Daily Scan Statistics Visualization */}
+      <DailyScanChartCard
+        user={user}
+        dynamicLinks={dynamicLinks}
+        onNavigate={onNavigate}
+      />
+
       {/* Main Split: Dynamic QR Links + Workspace Shortcuts */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div className="lg:col-span-7 ui-panel rounded-2xl p-5 sm:p-6 space-y-4">
@@ -341,8 +349,13 @@ export function UserPanelView({
                       <span className="truncate">{item.title}</span>
                     </div>
                     <div className="text-xs text-[var(--text-muted)] font-mono truncate">
-                      /?d={item.slug} · {item.contentType === 'pdf' ? 'PDF' : 'URL'} ·{' '}
-                      {item.active ? 'Aktif' : 'Nonaktif'}
+                      /?d={item.slug} ·{' '}
+                      {item.contentType === 'pdf'
+                        ? 'PDF'
+                        : item.contentType === 'bio'
+                          ? 'Bio'
+                          : 'URL'}{' '}
+                      · {item.active ? 'Aktif' : 'Nonaktif'}
                     </div>
                   </div>
                   <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">

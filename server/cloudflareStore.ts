@@ -556,6 +556,7 @@ function readLocalStore(): LocalStoreSchema {
         notifications: [],
         savedBarcodes: [],
         dynamicLinks: [],
+        dynamicLinkEvents: [],
         pdfFiles: [],
         apiKeys: [],
         passwordResets: [],
@@ -569,6 +570,7 @@ function readLocalStore(): LocalStoreSchema {
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       savedBarcodes: Array.isArray(parsed.savedBarcodes) ? parsed.savedBarcodes : [],
       dynamicLinks: Array.isArray(parsed.dynamicLinks) ? parsed.dynamicLinks : [],
+      dynamicLinkEvents: Array.isArray(parsed.dynamicLinkEvents) ? parsed.dynamicLinkEvents : [],
       pdfFiles: Array.isArray(parsed.pdfFiles) ? parsed.pdfFiles : [],
       apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
@@ -580,6 +582,7 @@ function readLocalStore(): LocalStoreSchema {
       notifications: [],
       savedBarcodes: [],
       dynamicLinks: [],
+      dynamicLinkEvents: [],
       pdfFiles: [],
       apiKeys: [],
       passwordResets: [],
@@ -2050,6 +2053,67 @@ export async function listDynamicLinkEvents(
     .filter((ev) => ev.linkId === linkId && ev.createdAt >= cutoffIso)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 3000);
+}
+
+export async function listUserDynamicLinkEvents(
+  userId: string,
+  days = 14,
+  linkId?: string | null,
+  range?: { startIso: string; endIso: string }
+): Promise<DynamicLinkEventRecord[]> {
+  const safeDays = Math.min(90, Math.max(1, Math.floor(days)));
+  const fallbackStart = new Date(Date.now() - safeDays * 86_400_000);
+  fallbackStart.setUTCHours(0, 0, 0, 0);
+  const startIso = range?.startIso || fallbackStart.toISOString();
+  const endIso = range?.endIso || new Date().toISOString();
+
+  if (isCloudflareD1Configured()) {
+    await ensureD1Schema();
+    const rows = linkId
+      ? await executeD1Query<D1DynamicEventRow>(
+          `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
+           FROM dynamic_link_events e
+           INNER JOIN dynamic_links l ON l.id = e.link_id
+           WHERE l.user_id = ? AND e.link_id = ? AND e.created_at >= ? AND e.created_at <= ?
+           ORDER BY e.created_at DESC
+           LIMIT 5000`,
+          [userId, linkId, startIso, endIso]
+        )
+      : await executeD1Query<D1DynamicEventRow>(
+          `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
+           FROM dynamic_link_events e
+           INNER JOIN dynamic_links l ON l.id = e.link_id
+           WHERE l.user_id = ? AND e.created_at >= ? AND e.created_at <= ?
+           ORDER BY e.created_at DESC
+           LIMIT 5000`,
+          [userId, startIso, endIso]
+        );
+    return rows.map((row) => ({
+      id: row.id,
+      linkId: row.link_id,
+      eventType: row.event_type === 'view' ? 'view' : 'scan',
+      deviceType:
+        row.device_type === 'mobile' || row.device_type === 'tablet'
+          ? row.device_type
+          : 'desktop',
+      os: row.os || 'Lainnya',
+      browser: row.browser || 'Lainnya',
+      createdAt: row.created_at,
+    }));
+  }
+
+  const store = readLocalStore();
+  const ownedIds = new Set(
+    store.dynamicLinks
+      .filter((l) => l.userId === userId && (!linkId || l.id === linkId))
+      .map((l) => l.id)
+  );
+  if (ownedIds.size === 0) return [];
+  const events = Array.isArray(store.dynamicLinkEvents) ? store.dynamicLinkEvents : [];
+  return events
+    .filter((ev) => ownedIds.has(ev.linkId) && ev.createdAt >= startIso && ev.createdAt <= endIso)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 5000);
 }
 
 // ---------------------------------------------------------------------------
