@@ -2538,7 +2538,7 @@ interface D1VoucherRow {
   applicable_package_ids: string;
   max_uses: number;
   used_count: number;
-  expires_at: string;
+  expires_at: string | null;
   active: number;
   note: string | null;
   created_by: string | null;
@@ -2565,6 +2565,7 @@ interface D1VoucherRedemptionRow {
 }
 
 function mapD1Voucher(row: D1VoucherRow): StoredVoucherRecord {
+  const cleanExp = typeof row.expires_at === 'string' ? row.expires_at.trim() : '';
   return {
     id: row.id,
     code: row.code,
@@ -2573,7 +2574,7 @@ function mapD1Voucher(row: D1VoucherRow): StoredVoucherRecord {
     applicablePackageIds: parseStoredPackageIdsJson(row.applicable_package_ids),
     maxUses: Math.max(1, Number(row.max_uses) || 1),
     usedCount: Math.max(0, Number(row.used_count) || 0),
-    expiresAt: row.expires_at,
+    expiresAt: cleanExp || null,
     active: Boolean(row.active),
     note: row.note ?? '',
     createdBy: row.created_by ?? null,
@@ -2742,7 +2743,7 @@ export async function createVoucherRecords(
     discountValue: number;
     applicablePackageIds: string[];
     maxUses: number;
-    expiresAt: string;
+    expiresAt: string | null;
     note: string;
     createdBy: string | null;
   }>
@@ -2756,7 +2757,7 @@ export async function createVoucherRecords(
     applicablePackageIds: [...item.applicablePackageIds],
     maxUses: item.maxUses,
     usedCount: 0,
-    expiresAt: item.expiresAt,
+    expiresAt: item.expiresAt ?? null,
     active: true,
     note: item.note,
     createdBy: item.createdBy,
@@ -2777,7 +2778,7 @@ export async function createVoucherRecords(
           rec.discountValue,
           JSON.stringify(rec.applicablePackageIds),
           rec.maxUses,
-          rec.expiresAt,
+          rec.expiresAt ?? '',
           rec.note,
           rec.createdBy,
           rec.createdAt,
@@ -2808,7 +2809,7 @@ export async function updateVoucherRecord(
     discountValue?: number;
     applicablePackageIds?: string[];
     maxUses?: number;
-    expiresAt?: string;
+    expiresAt?: string | null;
     active?: boolean;
     note?: string;
   }
@@ -2822,7 +2823,7 @@ export async function updateVoucherRecord(
     discountValue: patch.discountValue !== undefined ? patch.discountValue : existing.discountValue,
     applicablePackageIds: patch.applicablePackageIds ?? existing.applicablePackageIds,
     maxUses: patch.maxUses ?? existing.maxUses,
-    expiresAt: patch.expiresAt ?? existing.expiresAt,
+    expiresAt: patch.expiresAt !== undefined ? patch.expiresAt : existing.expiresAt,
     active: patch.active ?? existing.active,
     note: patch.note !== undefined ? patch.note : existing.note,
     updatedAt: new Date().toISOString(),
@@ -2839,7 +2840,7 @@ export async function updateVoucherRecord(
         updated.discountValue,
         JSON.stringify(updated.applicablePackageIds),
         updated.maxUses,
-        updated.expiresAt,
+        updated.expiresAt ?? '',
         updated.active ? 1 : 0,
         updated.note,
         updated.updatedAt,
@@ -2956,7 +2957,7 @@ export async function claimVoucherRedemptionAtomic(input: {
     const updatedRows = await executeD1Query<{ id: string }>(
       `UPDATE vouchers
        SET used_count = used_count + 1, updated_at = ?
-       WHERE id = ? AND active = 1 AND used_count < max_uses AND expires_at > ?
+       WHERE id = ? AND active = 1 AND used_count < max_uses AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
        RETURNING id`,
       [now, input.voucherId, now]
     );
@@ -2992,13 +2993,15 @@ export async function claimVoucherRedemptionAtomic(input: {
     return { ok: false, statusCode: 404, error: 'Voucher tidak ditemukan.' };
   }
   const target = vouchers[idx];
-  const expMs = Date.parse(target.expiresAt);
-  if (!Number.isFinite(expMs) || expMs <= Date.now()) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: 'Voucher ini sudah hangus (melewati masa berlaku).',
-    };
+  if (target.expiresAt) {
+    const expMs = Date.parse(target.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= Date.now()) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Voucher ini sudah hangus (melewati masa berlaku).',
+      };
+    }
   }
   if (!target.active) {
     return {

@@ -35,7 +35,8 @@ export interface StoredVoucherRecord {
   applicablePackageIds: string[];
   maxUses: number;
   usedCount: number;
-  expiresAt: string;
+  /** null = berlaku permanen tanpa tanggal kedaluwarsa. */
+  expiresAt: string | null;
   active: boolean;
   note: string;
   createdBy: string | null;
@@ -46,6 +47,7 @@ export interface StoredVoucherRecord {
 export interface PublicVoucherSummary extends StoredVoucherRecord {
   status: VoucherStatus;
   remainingUses: number;
+  isPermanent: boolean;
   isExpired: boolean;
   isExhausted: boolean;
   rewardLabel: string;
@@ -58,7 +60,7 @@ export interface VoucherPreviewResult {
   rewardType: VoucherRewardType;
   discountValue: number;
   rewardLabel: string;
-  expiresAt: string;
+  expiresAt: string | null;
   remainingUses: number;
   maxUses: number;
   note: string;
@@ -157,9 +159,15 @@ export function sanitizeVoucherMaxUses(
 export function sanitizeVoucherExpiresAt(
   raw: unknown,
   requireFuture = true
-): { ok: true; expiresAt: string } | { ok: false; error: string } {
+): { ok: true; expiresAt: string | null } | { ok: false; error: string } {
+  if (raw === null) {
+    return { ok: true, expiresAt: null };
+  }
   if (typeof raw !== 'string' || !raw.trim()) {
-    return { ok: false, error: 'Masa berlaku (tanggal & jam hangus) voucher wajib diisi.' };
+    return {
+      ok: false,
+      error: 'Masa berlaku (tanggal & jam hangus) wajib diisi atau pilih Permanen.',
+    };
   }
   const parsedMs = Date.parse(raw.trim());
   if (!Number.isFinite(parsedMs)) {
@@ -325,9 +333,11 @@ export function computeVoucherStatus(
   voucher: Pick<StoredVoucherRecord, 'active' | 'expiresAt' | 'maxUses' | 'usedCount'>,
   nowMs = Date.now()
 ): VoucherStatus {
-  const expMs = Date.parse(voucher.expiresAt);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) {
-    return 'expired';
+  if (voucher.expiresAt) {
+    const expMs = Date.parse(voucher.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
+      return 'expired';
+    }
   }
   if (!voucher.active) {
     return 'disabled';
@@ -376,6 +386,7 @@ export function toVoucherSummary(
     discountValue,
     status,
     remainingUses: Math.max(0, voucher.maxUses - voucher.usedCount),
+    isPermanent: !voucher.expiresAt,
     isExpired: status === 'expired',
     isExhausted: voucher.usedCount >= voucher.maxUses,
     rewardLabel: formatVoucherRewardLabel(rewardType, discountValue),
@@ -405,13 +416,15 @@ export function evaluateVoucherForRedemption(params: {
     return { ok: false, statusCode: 404, error: 'Kode voucher tidak ditemukan.' };
   }
 
-  const expMs = Date.parse(voucher.expiresAt);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) {
-    return {
-      ok: false,
-      statusCode: 400,
-      error: 'Voucher ini sudah hangus (melewati masa berlaku).',
-    };
+  if (voucher.expiresAt) {
+    const expMs = Date.parse(voucher.expiresAt);
+    if (!Number.isFinite(expMs) || expMs <= nowMs) {
+      return {
+        ok: false,
+        statusCode: 400,
+        error: 'Voucher ini sudah hangus (melewati masa berlaku).',
+      };
+    }
   }
 
   if (!voucher.active) {

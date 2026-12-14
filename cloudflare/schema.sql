@@ -150,7 +150,7 @@ CREATE TABLE IF NOT EXISTS vouchers (
   applicable_package_ids TEXT NOT NULL DEFAULT '[]',
   max_uses INTEGER NOT NULL DEFAULT 1,
   used_count INTEGER NOT NULL DEFAULT 0,
-  expires_at TEXT NOT NULL,
+  expires_at TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   note TEXT NOT NULL DEFAULT '',
   created_by TEXT,

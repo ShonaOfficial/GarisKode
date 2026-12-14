@@ -429,7 +429,7 @@ export interface AdminVoucherItem {
   applicablePackageIds: string[];
   maxUses: number;
   usedCount: number;
-  expiresAt: string;
+  expiresAt: string | null;
   active: boolean;
   note: string;
   createdBy: string | null;
@@ -437,6 +437,7 @@ export interface AdminVoucherItem {
   updatedAt: string;
   status: VoucherStatus;
   remainingUses: number;
+  isPermanent?: boolean;
   isExpired: boolean;
   isExhausted: boolean;
   packageLabels: string[];
@@ -448,7 +449,7 @@ export interface VoucherPreviewResult {
   rewardType: VoucherRewardType;
   discountValue: number;
   rewardLabel: string;
-  expiresAt: string;
+  expiresAt: string | null;
   remainingUses: number;
   maxUses: number;
   note: string;

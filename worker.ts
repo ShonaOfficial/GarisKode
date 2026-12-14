@@ -898,7 +898,7 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       applicable_package_ids TEXT NOT NULL DEFAULT '[]',
       max_uses INTEGER NOT NULL DEFAULT 1,
       used_count INTEGER NOT NULL DEFAULT 0,
-      expires_at TEXT NOT NULL,
+      expires_at TEXT,
       active INTEGER NOT NULL DEFAULT 1,
       note TEXT NOT NULL DEFAULT '',
       created_by TEXT,
@@ -974,7 +974,7 @@ interface WorkerD1VoucherRow {
   applicable_package_ids: string;
   max_uses: number;
   used_count: number;
-  expires_at: string;
+  expires_at: string | null;
   active: number;
   note: string | null;
   created_by: string | null;
@@ -1001,6 +1001,7 @@ interface WorkerD1VoucherRedemptionRow {
 }
 
 function mapWorkerVoucher(row: WorkerD1VoucherRow): StoredVoucherRecord {
+  const cleanExp = typeof row.expires_at === 'string' ? row.expires_at.trim() : '';
   return {
     id: row.id,
     code: row.code,
@@ -1009,7 +1010,7 @@ function mapWorkerVoucher(row: WorkerD1VoucherRow): StoredVoucherRecord {
     applicablePackageIds: parseStoredPackageIdsJson(row.applicable_package_ids),
     maxUses: Math.max(1, Number(row.max_uses) || 1),
     usedCount: Math.max(0, Number(row.used_count) || 0),
-    expiresAt: row.expires_at,
+    expiresAt: cleanExp || null,
     active: Boolean(row.active),
     note: row.note ?? '',
     createdBy: row.created_by ?? null,
@@ -4037,6 +4038,7 @@ export default {
             applicablePackageIds?: unknown;
             maxUses?: unknown;
             expiresAt?: unknown;
+            permanent?: unknown;
             note?: unknown;
           };
           await ensureSchema(env);
@@ -4047,7 +4049,8 @@ export default {
           if (!pkgRes.ok) return jsonResponse({ error: pkgRes.error }, 400);
           const usesRes = sanitizeVoucherMaxUses(body.maxUses);
           if (!usesRes.ok) return jsonResponse({ error: usesRes.error }, 400);
-          const expRes = sanitizeVoucherExpiresAt(body.expiresAt, true);
+          const expInput = body.permanent === true || body.expiresAt === null ? null : body.expiresAt;
+          const expRes = sanitizeVoucherExpiresAt(expInput, true);
           if (!expRes.ok) return jsonResponse({ error: expRes.error }, 400);
           const note = sanitizeVoucherNote(body.note);
           const mode = body.mode === 'manual' ? 'manual' : 'auto';
@@ -4121,7 +4124,7 @@ export default {
                 rec.discountValue,
                 JSON.stringify(rec.applicablePackageIds),
                 rec.maxUses,
-                rec.expiresAt,
+                rec.expiresAt ?? '',
                 rec.note,
                 rec.createdBy,
                 rec.createdAt,
@@ -4158,6 +4161,7 @@ export default {
             applicablePackageIds?: unknown;
             maxUses?: unknown;
             expiresAt?: unknown;
+            permanent?: unknown;
             active?: unknown;
             note?: unknown;
           };
@@ -4166,7 +4170,7 @@ export default {
           let nextDiscountValue = existing.discountValue;
           let nextPackageIds = existing.applicablePackageIds;
           let nextMaxUses = existing.maxUses;
-          let nextExpiresAt = existing.expiresAt;
+          let nextExpiresAt: string | null = existing.expiresAt;
           let nextActive = existing.active;
           let nextNote = existing.note;
 
@@ -4202,7 +4206,9 @@ export default {
             }
             nextMaxUses = usesRes.maxUses;
           }
-          if (body.expiresAt !== undefined) {
+          if (body.permanent === true || body.expiresAt === null) {
+            nextExpiresAt = null;
+          } else if (body.expiresAt !== undefined) {
             const expRes = sanitizeVoucherExpiresAt(body.expiresAt, false);
             if (!expRes.ok) return jsonResponse({ error: expRes.error }, 400);
             nextExpiresAt = expRes.expiresAt;
@@ -4225,7 +4231,7 @@ export default {
               nextDiscountValue,
               JSON.stringify(nextPackageIds),
               nextMaxUses,
-              nextExpiresAt,
+              nextExpiresAt ?? '',
               nextActive ? 1 : 0,
               nextNote,
               now,
@@ -4436,7 +4442,7 @@ export default {
             env,
             `UPDATE vouchers
              SET used_count = used_count + 1, updated_at = ?
-             WHERE id = ? AND active = 1 AND used_count < max_uses AND expires_at > ?
+             WHERE id = ? AND active = 1 AND used_count < max_uses AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
              RETURNING id`,
             [now, evalRes.voucher.id, now]
           );

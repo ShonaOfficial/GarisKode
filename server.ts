@@ -2763,6 +2763,7 @@ app.post('/api/admin/vouchers', requireAllowedOrigin, async (req, res) => {
       applicablePackageIds?: unknown;
       maxUses?: unknown;
       expiresAt?: unknown;
+      permanent?: unknown;
       note?: unknown;
     };
 
@@ -2785,7 +2786,8 @@ app.post('/api/admin/vouchers', requireAllowedOrigin, async (req, res) => {
       return;
     }
 
-    const expRes = sanitizeVoucherExpiresAt(body.expiresAt, true);
+    const expInput = body.permanent === true || body.expiresAt === null ? null : body.expiresAt;
+    const expRes = sanitizeVoucherExpiresAt(expInput, true);
     if (!expRes.ok) {
       res.status(400).json({ error: expRes.error });
       return;
@@ -2869,6 +2871,7 @@ app.patch('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
       applicablePackageIds?: unknown;
       maxUses?: unknown;
       expiresAt?: unknown;
+      permanent?: unknown;
       active?: unknown;
       note?: unknown;
     };
@@ -2879,7 +2882,7 @@ app.patch('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
       discountValue?: number;
       applicablePackageIds?: string[];
       maxUses?: number;
-      expiresAt?: string;
+      expiresAt?: string | null;
       active?: boolean;
       note?: string;
     } = {};
@@ -2919,7 +2922,9 @@ app.patch('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
       }
       patch.maxUses = usesRes.maxUses;
     }
-    if (body.expiresAt !== undefined) {
+    if (body.permanent === true || body.expiresAt === null) {
+      patch.expiresAt = null;
+    } else if (body.expiresAt !== undefined) {
       const expRes = sanitizeVoucherExpiresAt(body.expiresAt, false);
       if (!expRes.ok) {
         res.status(400).json({ error: expRes.error });

@@ -33,7 +33,8 @@ interface VoucherRedeemBoxProps {
   surface?: 'well' | 'panel';
 }
 
-function formatExpiryShort(iso: string): string {
+function formatExpiryShort(iso: string | null): string {
+  if (!iso) return 'Permanen';
   try {
     return new Intl.DateTimeFormat('id-ID', {
       dateStyle: 'medium',
@@ -395,7 +396,11 @@ export function VoucherRedeemBox({
                 </div>
                 <div className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] font-mono tabular-nums">
                   <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>Berlaku s/d {formatExpiryShort(preview.expiresAt)}</span>
+                  <span>
+                    {preview.expiresAt
+                      ? `Berlaku s/d ${formatExpiryShort(preview.expiresAt)}`
+                      : 'Berlaku Permanen'}
+                  </span>
                   <span aria-hidden="true">·</span>
                   <span>
                     Sisa {preview.remainingUses}/{preview.maxUses} user

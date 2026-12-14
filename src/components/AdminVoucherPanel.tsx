@@ -53,7 +53,8 @@ function getPresetDatetimeLocal(hoursFromNow: number): string {
   return toLocalDatetimeInputValue(d);
 }
 
-function formatDateTimeId(iso: string): string {
+function formatDateTimeId(iso: string | null): string {
+  if (!iso) return 'Permanen';
   try {
     return new Intl.DateTimeFormat('id-ID', {
       dateStyle: 'medium',
@@ -104,6 +105,7 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
     premiumPackages[0]?.id ? [premiumPackages[0].id] : []
   );
   const [maxUses, setMaxUses] = useState<number>(10);
+  const [isPermanent, setIsPermanent] = useState<boolean>(false);
   const [expiresLocal, setExpiresLocal] = useState<string>(() => getPresetDatetimeLocal(24 * 7));
   const [note, setNote] = useState('');
 
@@ -125,6 +127,7 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
   const [editScope, setEditScope] = useState<'specific' | 'all'>('all');
   const [editPackageIds, setEditPackageIds] = useState<string[]>([]);
   const [editMaxUses, setEditMaxUses] = useState<number>(1);
+  const [editIsPermanent, setEditIsPermanent] = useState<boolean>(false);
   const [editExpiresLocal, setEditExpiresLocal] = useState<string>('');
   const [editActive, setEditActive] = useState<boolean>(true);
   const [editNote, setEditNote] = useState<string>('');
@@ -196,14 +199,18 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
       onNotify('Pilih minimal satu paket tujuan, atau pilih "Semua Paket Aktif".', 'error');
       return;
     }
-    if (!expiresLocal) {
-      onNotify('Tentukan tanggal & waktu hangus voucher terlebih dahulu.', 'error');
-      return;
-    }
-    const expDate = new Date(expiresLocal);
-    if (!Number.isFinite(expDate.getTime()) || expDate.getTime() <= Date.now()) {
-      onNotify('Tanggal hangus voucher harus berada di masa mendatang.', 'error');
-      return;
+    let resolvedExpiresAt: string | null = null;
+    if (!isPermanent) {
+      if (!expiresLocal) {
+        onNotify('Tentukan tanggal & waktu hangus voucher terlebih dahulu.', 'error');
+        return;
+      }
+      const expDate = new Date(expiresLocal);
+      if (!Number.isFinite(expDate.getTime()) || expDate.getTime() <= Date.now()) {
+        onNotify('Tanggal hangus voucher harus berada di masa mendatang.', 'error');
+        return;
+      }
+      resolvedExpiresAt = expDate.toISOString();
     }
     if (createMode === 'manual' && !manualCode.trim()) {
       onNotify('Masukkan kode voucher manual atau gunakan mode Generate Otomatis.', 'error');
@@ -234,7 +241,8 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
           discountValue: rewardType === 'free_package' ? 0 : discountValue,
           applicablePackageIds: packageScope === 'all' ? [] : selectedPackageIds,
           maxUses,
-          expiresAt: expDate.toISOString(),
+          permanent: isPermanent,
+          expiresAt: resolvedExpiresAt,
           note: note.trim(),
         }),
       });
@@ -328,9 +336,11 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
     setEditScope(item.applicablePackageIds.length === 0 ? 'all' : 'specific');
     setEditPackageIds([...item.applicablePackageIds]);
     setEditMaxUses(item.maxUses);
-    const parsedExp = new Date(item.expiresAt);
+    const permanentFlag = !item.expiresAt;
+    setEditIsPermanent(permanentFlag);
+    const parsedExp = item.expiresAt ? new Date(item.expiresAt) : null;
     setEditExpiresLocal(
-      Number.isFinite(parsedExp.getTime())
+      parsedExp && Number.isFinite(parsedExp.getTime())
         ? toLocalDatetimeInputValue(parsedExp)
         : getPresetDatetimeLocal(24 * 7)
     );
@@ -358,10 +368,14 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
       onNotify('Nominal potongan harga harus antara Rp 1 hingga Rp 100.000.000.', 'error');
       return;
     }
-    const expDate = new Date(editExpiresLocal);
-    if (!Number.isFinite(expDate.getTime())) {
-      onNotify('Format tanggal masa berlaku tidak valid.', 'error');
-      return;
+    let resolvedEditExpiresAt: string | null = null;
+    if (!editIsPermanent) {
+      const expDate = new Date(editExpiresLocal);
+      if (!Number.isFinite(expDate.getTime())) {
+        onNotify('Format tanggal masa berlaku tidak valid.', 'error');
+        return;
+      }
+      resolvedEditExpiresAt = expDate.toISOString();
     }
 
     setSavingEdit(true);
@@ -375,7 +389,8 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
           discountValue: editRewardType === 'free_package' ? 0 : editDiscountValue,
           applicablePackageIds: editScope === 'all' ? [] : editPackageIds,
           maxUses: editMaxUses,
-          expiresAt: expDate.toISOString(),
+          permanent: editIsPermanent,
+          expiresAt: resolvedEditExpiresAt,
           active: editActive,
           note: editNote.trim(),
         }),
@@ -647,36 +662,75 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
                 </p>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)] block">
-                  Masa Berlaku / Tanggal Hangus (Wajib)
-                </label>
-                <input
-                  type="datetime-local"
-                  value={expiresLocal}
-                  onChange={(e) => setExpiresLocal(e.target.value)}
-                  className="w-full h-10 px-3.5 rounded-xl text-xs sm:text-sm font-mono tabular-nums ui-input"
-                />
-                <div className="flex flex-wrap gap-1 pt-0.5">
-                  {[
-                    { label: '+24 Jam', hours: 24 },
-                    { label: '+7 Hari', hours: 24 * 7 },
-                    { label: '+30 Hari', hours: 24 * 30 },
-                    { label: '+90 Hari', hours: 24 * 90 },
-                  ].map((preset) => (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[var(--text-primary)]">
+                    Masa Berlaku Voucher
+                  </label>
+                  <div
+                    role="group"
+                    aria-label="Jenis masa berlaku voucher"
+                    className="ui-well inline-flex p-0.5 rounded-xl"
+                  >
                     <button
-                      key={preset.label}
                       type="button"
-                      onClick={() => setExpiresLocal(getPresetDatetimeLocal(preset.hours))}
-                      className="h-7 px-2 rounded-lg text-[11px] font-semibold ui-well text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                      onClick={() => setIsPermanent(false)}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                        !isPermanent
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
                     >
-                      {preset.label}
+                      Batas Waktu
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setIsPermanent(true)}
+                      className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                        isPermanent
+                          ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      Permanen
+                    </button>
+                  </div>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)]">
-                  Voucher otomatis hangus dan ditolak server melewati batas waktu ini.
-                </p>
+
+                {isPermanent ? (
+                  <div className="ui-well rounded-xl px-3.5 py-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
+                    Voucher aktif permanen tanpa tanggal hangus hingga dinonaktifkan atau kuota user habis.
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      type="datetime-local"
+                      value={expiresLocal}
+                      onChange={(e) => setExpiresLocal(e.target.value)}
+                      className="w-full h-10 px-3.5 rounded-xl text-xs sm:text-sm font-mono tabular-nums ui-input"
+                    />
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {[
+                        { label: '+24 Jam', hours: 24 },
+                        { label: '+7 Hari', hours: 24 * 7 },
+                        { label: '+30 Hari', hours: 24 * 30 },
+                        { label: '+90 Hari', hours: 24 * 90 },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => setExpiresLocal(getPresetDatetimeLocal(preset.hours))}
+                          className="h-7 px-2 rounded-lg text-[11px] font-semibold ui-well text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Voucher otomatis hangus dan ditolak server melewati batas waktu ini.
+                    </p>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1128,8 +1182,9 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 font-mono tabular-nums">
                           <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          {item.isExpired ? 'Hangus: ' : 'Berlaku s/d '}
-                          {formatDateTimeId(item.expiresAt)}
+                          {item.expiresAt
+                            ? `${item.isExpired ? 'Hangus: ' : 'Berlaku s/d '}${formatDateTimeId(item.expiresAt)}`
+                            : 'Berlaku Permanen'}
                         </span>
                       </div>
 
@@ -1320,16 +1375,52 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
                   />
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-[var(--text-primary)] block">
-                    Tanggal Hangus
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={editExpiresLocal}
-                    onChange={(e) => setEditExpiresLocal(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl text-xs font-mono tabular-nums ui-input"
-                  />
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-[var(--text-primary)]">
+                      Masa Berlaku
+                    </label>
+                    <div
+                      role="group"
+                      aria-label="Jenis masa berlaku edit voucher"
+                      className="ui-well inline-flex p-0.5 rounded-lg"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setEditIsPermanent(false)}
+                        className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                          !editIsPermanent
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        Batas Waktu
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditIsPermanent(true)}
+                        className={`h-6 px-2 rounded-md text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                          editIsPermanent
+                            ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-sm'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        Permanen
+                      </button>
+                    </div>
+                  </div>
+                  {editIsPermanent ? (
+                    <div className="ui-well rounded-xl h-10 px-3 flex items-center text-xs text-[var(--text-secondary)]">
+                      Permanen — tidak pernah hangus
+                    </div>
+                  ) : (
+                    <input
+                      type="datetime-local"
+                      value={editExpiresLocal}
+                      onChange={(e) => setEditExpiresLocal(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl text-xs font-mono tabular-nums ui-input"
+                    />
+                  )}
                 </div>
               </div>
 
