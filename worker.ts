@@ -3,6 +3,7 @@ import {
   calculatePremiumExpirationIso,
   clampDurationValue,
   formatDurationLabel,
+  formatPriceIdr,
   resolveEffectiveUserPlan,
   sanitizeDurationUnit,
   sanitizeFeatureAccessMap,
@@ -44,11 +45,15 @@ import {
 } from './server/dynamicQrHelpers.ts';
 import {
   buildVoucherPreview,
+  calculateVoucherPriceBreakdown,
   evaluateVoucherForRedemption,
+  formatVoucherRewardLabel,
   generateVoucherCode,
   normalizeVoucherCode,
+  normalizeVoucherRewardType,
   parseStoredPackageIdsJson,
   sanitizeVoucherBatchCount,
+  sanitizeVoucherDiscount,
   sanitizeVoucherExpiresAt,
   sanitizeVoucherMaxUses,
   sanitizeVoucherNote,
@@ -57,6 +62,7 @@ import {
   validateVoucherCode,
   type StoredVoucherRecord,
   type VoucherRedemptionRecord,
+  type VoucherRewardType,
 } from './server/voucherHelpers.ts';
 import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 
@@ -887,6 +893,8 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
     `CREATE TABLE IF NOT EXISTS vouchers (
       id TEXT PRIMARY KEY,
       code TEXT NOT NULL UNIQUE,
+      reward_type TEXT NOT NULL DEFAULT 'free_package',
+      discount_value INTEGER NOT NULL DEFAULT 0,
       applicable_package_ids TEXT NOT NULL DEFAULT '[]',
       max_uses INTEGER NOT NULL DEFAULT 1,
       used_count INTEGER NOT NULL DEFAULT 0,
@@ -898,6 +906,14 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       updated_at TEXT NOT NULL
     )`
   );
+  await runD1(
+    env,
+    "ALTER TABLE vouchers ADD COLUMN reward_type TEXT NOT NULL DEFAULT 'free_package'"
+  ).catch(() => undefined);
+  await runD1(
+    env,
+    'ALTER TABLE vouchers ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0'
+  ).catch(() => undefined);
   await runD1(
     env,
     'CREATE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code)'
@@ -914,10 +930,35 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       package_name TEXT NOT NULL,
       duration_value INTEGER NOT NULL,
       duration_unit TEXT NOT NULL,
+      reward_type TEXT NOT NULL DEFAULT 'free_package',
+      discount_value INTEGER NOT NULL DEFAULT 0,
+      original_price_idr INTEGER NOT NULL DEFAULT 0,
+      discount_amount_idr INTEGER NOT NULL DEFAULT 0,
+      final_price_idr INTEGER NOT NULL DEFAULT 0,
       redeemed_at TEXT NOT NULL,
       UNIQUE(voucher_id, user_id)
     )`
   );
+  await runD1(
+    env,
+    "ALTER TABLE voucher_redemptions ADD COLUMN reward_type TEXT NOT NULL DEFAULT 'free_package'"
+  ).catch(() => undefined);
+  await runD1(
+    env,
+    'ALTER TABLE voucher_redemptions ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0'
+  ).catch(() => undefined);
+  await runD1(
+    env,
+    'ALTER TABLE voucher_redemptions ADD COLUMN original_price_idr INTEGER NOT NULL DEFAULT 0'
+  ).catch(() => undefined);
+  await runD1(
+    env,
+    'ALTER TABLE voucher_redemptions ADD COLUMN discount_amount_idr INTEGER NOT NULL DEFAULT 0'
+  ).catch(() => undefined);
+  await runD1(
+    env,
+    'ALTER TABLE voucher_redemptions ADD COLUMN final_price_idr INTEGER NOT NULL DEFAULT 0'
+  ).catch(() => undefined);
   await runD1(
     env,
     'CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_voucher ON voucher_redemptions(voucher_id, redeemed_at DESC)'
@@ -928,6 +969,8 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
 interface WorkerD1VoucherRow {
   id: string;
   code: string;
+  reward_type?: string | null;
+  discount_value?: number | null;
   applicable_package_ids: string;
   max_uses: number;
   used_count: number;
@@ -949,6 +992,11 @@ interface WorkerD1VoucherRedemptionRow {
   package_name: string;
   duration_value: number;
   duration_unit: string;
+  reward_type?: string | null;
+  discount_value?: number | null;
+  original_price_idr?: number | null;
+  discount_amount_idr?: number | null;
+  final_price_idr?: number | null;
   redeemed_at: string;
 }
 
@@ -956,6 +1004,8 @@ function mapWorkerVoucher(row: WorkerD1VoucherRow): StoredVoucherRecord {
   return {
     id: row.id,
     code: row.code,
+    rewardType: normalizeVoucherRewardType(row.reward_type),
+    discountValue: Math.max(0, Math.floor(Number(row.discount_value) || 0)),
     applicablePackageIds: parseStoredPackageIdsJson(row.applicable_package_ids),
     maxUses: Math.max(1, Number(row.max_uses) || 1),
     usedCount: Math.max(0, Number(row.used_count) || 0),
@@ -985,6 +1035,11 @@ function mapWorkerVoucherRedemption(row: WorkerD1VoucherRedemptionRow): VoucherR
     packageName: row.package_name,
     durationValue: Math.max(1, Number(row.duration_value) || 1),
     durationUnit: unit,
+    rewardType: normalizeVoucherRewardType(row.reward_type),
+    discountValue: Math.max(0, Math.floor(Number(row.discount_value) || 0)),
+    originalPriceIdr: Math.max(0, Math.floor(Number(row.original_price_idr) || 0)),
+    discountAmountIdr: Math.max(0, Math.floor(Number(row.discount_amount_idr) || 0)),
+    finalPriceIdr: Math.max(0, Math.floor(Number(row.final_price_idr) || 0)),
     redeemedAt: row.redeemed_at,
   };
 }
@@ -3925,14 +3980,14 @@ export default {
             loadSiteSettings(env),
             runD1<WorkerD1VoucherRow>(
               env,
-              `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+              `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
                FROM vouchers
                ORDER BY created_at DESC
                LIMIT 500`
             ),
             runD1<WorkerD1VoucherRedemptionRow>(
               env,
-              `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at
+              `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, reward_type, discount_value, original_price_idr, discount_amount_idr, final_price_idr, redeemed_at
                FROM voucher_redemptions
                ORDER BY redeemed_at DESC
                LIMIT 2000`
@@ -3977,6 +4032,8 @@ export default {
             code?: unknown;
             prefix?: unknown;
             quantity?: unknown;
+            rewardType?: unknown;
+            discountValue?: unknown;
             applicablePackageIds?: unknown;
             maxUses?: unknown;
             expiresAt?: unknown;
@@ -3984,6 +4041,8 @@ export default {
           };
           await ensureSchema(env);
           const settings = await loadSiteSettings(env);
+          const discountRes = sanitizeVoucherDiscount(body.rewardType, body.discountValue);
+          if (!discountRes.ok) return jsonResponse({ error: discountRes.error }, 400);
           const pkgRes = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
           if (!pkgRes.ok) return jsonResponse({ error: pkgRes.error }, 400);
           const usesRes = sanitizeVoucherMaxUses(body.maxUses);
@@ -4039,6 +4098,8 @@ export default {
             const rec: StoredVoucherRecord = {
               id: `vch_${crypto.randomUUID()}`,
               code,
+              rewardType: discountRes.rewardType,
+              discountValue: discountRes.discountValue,
               applicablePackageIds: [...pkgRes.packageIds],
               maxUses: usesRes.maxUses,
               usedCount: 0,
@@ -4051,11 +4112,13 @@ export default {
             };
             await runD1(
               env,
-              `INSERT INTO vouchers (id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?)`,
+              `INSERT INTO vouchers (id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?)`,
               [
                 rec.id,
                 rec.code,
+                rec.rewardType,
+                rec.discountValue,
                 JSON.stringify(rec.applicablePackageIds),
                 rec.maxUses,
                 rec.expiresAt,
@@ -4082,7 +4145,7 @@ export default {
           await ensureSchema(env);
           const rows = await runD1<WorkerD1VoucherRow>(
             env,
-            `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+            `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
              FROM vouchers WHERE id = ? LIMIT 1`,
             [id]
           );
@@ -4090,6 +4153,8 @@ export default {
           const existing = mapWorkerVoucher(rows[0]);
 
           const body = (await request.json().catch(() => ({}))) as {
+            rewardType?: unknown;
+            discountValue?: unknown;
             applicablePackageIds?: unknown;
             maxUses?: unknown;
             expiresAt?: unknown;
@@ -4097,11 +4162,24 @@ export default {
             note?: unknown;
           };
           const settings = await loadSiteSettings(env);
+          let nextRewardType: VoucherRewardType = existing.rewardType;
+          let nextDiscountValue = existing.discountValue;
           let nextPackageIds = existing.applicablePackageIds;
           let nextMaxUses = existing.maxUses;
           let nextExpiresAt = existing.expiresAt;
           let nextActive = existing.active;
           let nextNote = existing.note;
+
+          if (body.rewardType !== undefined || body.discountValue !== undefined) {
+            const nextRewardRaw =
+              body.rewardType !== undefined ? body.rewardType : existing.rewardType;
+            const nextDiscountRaw =
+              body.discountValue !== undefined ? body.discountValue : existing.discountValue;
+            const discountRes = sanitizeVoucherDiscount(nextRewardRaw, nextDiscountRaw);
+            if (!discountRes.ok) return jsonResponse({ error: discountRes.error }, 400);
+            nextRewardType = discountRes.rewardType;
+            nextDiscountValue = discountRes.discountValue;
+          }
 
           if (body.applicablePackageIds !== undefined) {
             const pkgRes = sanitizeVoucherPackageIds(
@@ -4140,9 +4218,11 @@ export default {
           await runD1(
             env,
             `UPDATE vouchers
-             SET applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
+             SET reward_type = ?, discount_value = ?, applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
              WHERE id = ?`,
             [
+              nextRewardType,
+              nextDiscountValue,
               JSON.stringify(nextPackageIds),
               nextMaxUses,
               nextExpiresAt,
@@ -4154,6 +4234,8 @@ export default {
           );
           const updated: StoredVoucherRecord = {
             ...existing,
+            rewardType: nextRewardType,
+            discountValue: nextDiscountValue,
             applicablePackageIds: nextPackageIds,
             maxUses: nextMaxUses,
             expiresAt: nextExpiresAt,
@@ -4209,7 +4291,7 @@ export default {
             loadSiteSettings(env),
             runD1<WorkerD1VoucherRow>(
               env,
-              `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+              `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
                FROM vouchers WHERE UPPER(code) = ? LIMIT 1`,
               [code]
             ),
@@ -4270,7 +4352,7 @@ export default {
             loadSiteSettings(env),
             runD1<WorkerD1VoucherRow>(
               env,
-              `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+              `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
                FROM vouchers WHERE UPPER(code) = ? LIMIT 1`,
               [code]
             ),
@@ -4305,6 +4387,13 @@ export default {
           }
 
           const selectedPkg = evalRes.selectedPackage;
+          const rewardType = evalRes.voucher.rewardType;
+          const discountValue = evalRes.voucher.discountValue;
+          const pricing = calculateVoucherPriceBreakdown(
+            selectedPkg.priceIdr,
+            rewardType,
+            discountValue
+          );
           const now = new Date().toISOString();
           const redemptionId = `vrd_${crypto.randomUUID()}`;
 
@@ -4312,8 +4401,8 @@ export default {
             await runD1(
               env,
               `INSERT INTO voucher_redemptions
-                (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, reward_type, discount_value, original_price_idr, discount_amount_idr, final_price_idr, redeemed_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 redemptionId,
                 evalRes.voucher.id,
@@ -4324,6 +4413,11 @@ export default {
                 selectedPkg.name,
                 selectedPkg.durationValue,
                 selectedPkg.durationUnit,
+                rewardType,
+                discountValue,
+                pricing.originalPriceIdr,
+                pricing.discountAmountIdr,
+                pricing.finalPriceIdr,
                 now,
               ]
             );
@@ -4359,38 +4453,71 @@ export default {
             );
           }
 
-          const isAlreadyLifetime = user.planTier === 'premium' && user.premiumExpiresAt === null;
-          const nextExpiresAt = isAlreadyLifetime
-            ? null
-            : calculatePremiumExpirationIso({
-                durationValue: selectedPkg.durationValue,
-                durationUnit: selectedPkg.durationUnit,
-                lifetime: false,
-                extendFrom: user.planTier === 'premium' ? user.premiumExpiresAt : null,
-              });
-
-          await runD1(
-            env,
-            'UPDATE users SET plan_tier = ?, premium_expires_at = ?, updated_at = ? WHERE id = ?',
-            ['premium', nextExpiresAt, now, user.id]
-          );
-          const updatedUser = await findUserById(env, user.id);
           const durationLabel = formatDurationLabel(
             selectedPkg.durationValue,
             selectedPkg.durationUnit
           );
 
+          if (rewardType === 'free_package') {
+            const isAlreadyLifetime = user.planTier === 'premium' && user.premiumExpiresAt === null;
+            const nextExpiresAt = isAlreadyLifetime
+              ? null
+              : calculatePremiumExpirationIso({
+                  durationValue: selectedPkg.durationValue,
+                  durationUnit: selectedPkg.durationUnit,
+                  lifetime: false,
+                  extendFrom: user.planTier === 'premium' ? user.premiumExpiresAt : null,
+                });
+
+            await runD1(
+              env,
+              'UPDATE users SET plan_tier = ?, premium_expires_at = ?, updated_at = ? WHERE id = ?',
+              ['premium', nextExpiresAt, now, user.id]
+            );
+            const updatedUser = await findUserById(env, user.id);
+
+            await createNotification(env, user.id, {
+              title: 'Voucher Berhasil Ditukarkan',
+              message: `Kode voucher ${evalRes.voucher.code} mengaktifkan ${selectedPkg.name} (${durationLabel}).`,
+              tone: 'success',
+              category: 'account',
+            });
+
+            return jsonResponse({
+              ok: true,
+              mode: 'free_package',
+              message: `Voucher ${evalRes.voucher.code} berhasil ditukarkan! ${selectedPkg.name} (${durationLabel}) aktif.`,
+              user: toPublicUser(env, updatedUser ?? user),
+            });
+          }
+
+          const rewardLabel = formatVoucherRewardLabel(rewardType, discountValue);
           await createNotification(env, user.id, {
-            title: 'Voucher Berhasil Ditukarkan',
-            message: `Kode voucher ${evalRes.voucher.code} mengaktifkan ${selectedPkg.name} (${durationLabel}).`,
+            title: 'Voucher Diskon Diklaim',
+            message: `Kode ${evalRes.voucher.code} (${rewardLabel}) diklaim untuk ${selectedPkg.name}. Total bayar: ${formatPriceIdr(pricing.finalPriceIdr)}.`,
             tone: 'success',
             category: 'account',
           });
 
           return jsonResponse({
             ok: true,
-            message: `Voucher ${evalRes.voucher.code} berhasil ditukarkan! ${selectedPkg.name} (${durationLabel}) aktif.`,
-            user: toPublicUser(env, updatedUser ?? user),
+            mode: 'discount',
+            message: `Kode diskon ${evalRes.voucher.code} (${rewardLabel}) berhasil diklaim! Total bayar menjadi ${formatPriceIdr(pricing.finalPriceIdr)}.`,
+            user: toPublicUser(env, user),
+            discountClaim: {
+              code: evalRes.voucher.code,
+              rewardType,
+              discountValue,
+              rewardLabel,
+              packageId: selectedPkg.id,
+              packageName: selectedPkg.name,
+              durationLabel,
+              originalPriceIdr: pricing.originalPriceIdr,
+              discountAmountIdr: pricing.discountAmountIdr,
+              finalPriceIdr: pricing.finalPriceIdr,
+              userEmail: user.email,
+              claimedAt: now,
+            },
           });
         }
 

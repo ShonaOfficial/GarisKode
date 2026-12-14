@@ -400,6 +400,7 @@ export interface UserDailyScanSummary {
 }
 
 export type VoucherStatus = 'active' | 'expired' | 'exhausted' | 'disabled';
+export type VoucherRewardType = 'free_package' | 'discount_percent' | 'discount_fixed';
 
 export interface VoucherRedemptionRecord {
   id: string;
@@ -411,12 +412,20 @@ export interface VoucherRedemptionRecord {
   packageName: string;
   durationValue: number;
   durationUnit: 'days' | 'months' | 'years';
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  originalPriceIdr: number;
+  discountAmountIdr: number;
+  finalPriceIdr: number;
   redeemedAt: string;
 }
 
 export interface AdminVoucherItem {
   id: string;
   code: string;
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  rewardLabel: string;
   applicablePackageIds: string[];
   maxUses: number;
   usedCount: number;
@@ -436,6 +445,9 @@ export interface AdminVoucherItem {
 
 export interface VoucherPreviewResult {
   code: string;
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  rewardLabel: string;
   expiresAt: string;
   remainingUses: number;
   maxUses: number;
@@ -448,8 +460,25 @@ export interface VoucherPreviewResult {
     durationUnit: 'days' | 'months' | 'years';
     durationLabel: string;
     priceIdr: number;
+    discountAmountIdr: number;
+    finalPriceIdr: number;
   }>;
   autoSelectedPackageId: string | null;
+}
+
+export interface VoucherDiscountClaimReceipt {
+  code: string;
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  rewardLabel: string;
+  packageId: string;
+  packageName: string;
+  durationLabel: string;
+  originalPriceIdr: number;
+  discountAmountIdr: number;
+  finalPriceIdr: number;
+  userEmail: string;
+  claimedAt: string;
 }
 
 

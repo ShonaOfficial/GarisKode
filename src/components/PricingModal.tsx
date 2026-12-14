@@ -21,7 +21,7 @@ import {
   type FeatureKey,
   type PremiumPackage,
 } from '../../server/planHelpers';
-import type { AuthUser } from '../types/barcode';
+import type { AuthUser, VoucherPreviewResult } from '../types/barcode';
 import { formatRemainingPlanLabel, getSafeExternalUrl } from '../utils/featureAccess';
 import { VoucherRedeemBox } from './VoucherRedeemBox';
 
@@ -56,11 +56,13 @@ export function PricingModal({
     id: string;
     name: string;
   } | null>(null);
+  const [activeVoucherPreview, setActiveVoucherPreview] = useState<VoucherPreviewResult | null>(null);
   const voucherBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setSelectedVoucherPkg(null);
+      setActiveVoucherPreview(null);
     }
   }, [open]);
   useEffect(() => {
@@ -183,6 +185,9 @@ export function PricingModal({
                     ? buildPerksFromIncludedFeatures(pkg.includedFeatures, featureAccess)
                     : pkg.perks;
 
+                  const discountedMatch =
+                    activeVoucherPreview?.eligiblePackages.find((ep) => ep.id === pkg.id) ?? null;
+
                   return (
                     <div
                       key={pkg.id}
@@ -225,9 +230,27 @@ export function PricingModal({
                           )}
                         </div>
 
-                        <div className="pt-1 font-display text-2xl font-bold text-[var(--text-primary)] tabular-nums">
-                          {formatPriceIdr(pkg.priceIdr)}
-                        </div>
+                        {discountedMatch && activeVoucherPreview ? (
+                          <div className="pt-1 space-y-0.5 tabular-nums">
+                            <div className="flex flex-wrap items-baseline gap-2">
+                              <span className="font-display text-2xl font-bold text-emerald-500">
+                                {activeVoucherPreview.rewardType === 'free_package'
+                                  ? 'Rp 0'
+                                  : formatPriceIdr(discountedMatch.finalPriceIdr)}
+                              </span>
+                              <span className="text-xs font-mono text-[var(--text-muted)] line-through">
+                                {formatPriceIdr(pkg.priceIdr)}
+                              </span>
+                            </div>
+                            <div className="text-[11px] font-mono text-emerald-500 font-semibold">
+                              {activeVoucherPreview.code} · {activeVoucherPreview.rewardLabel}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="pt-1 font-display text-2xl font-bold text-[var(--text-primary)] tabular-nums">
+                            {formatPriceIdr(pkg.priceIdr)}
+                          </div>
+                        )}
 
                         {displayFeatures.length > 0 && (
                           <ul className="space-y-1.5 pt-2 border-t ui-divider">
@@ -314,7 +337,9 @@ export function PricingModal({
               isAuthLoading={isAuthLoading}
               preferredPackageId={selectedVoucherPkg?.id ?? null}
               preferredPackageName={selectedVoucherPkg?.name ?? null}
+              paymentContactUrl={paymentContactUrl}
               onClearPreferredPackage={() => setSelectedVoucherPkg(null)}
+              onPreviewChange={setActiveVoucherPreview}
               onOpenAccountModal={() => {
                 onClose();
                 onOpenAccountModal();

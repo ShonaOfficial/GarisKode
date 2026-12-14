@@ -1,10 +1,12 @@
 import {
   formatDurationLabel,
+  formatPriceIdr,
   type DurationUnit,
   type PremiumPackage,
 } from './planHelpers.ts';
 
 export type VoucherStatus = 'active' | 'expired' | 'exhausted' | 'disabled';
+export type VoucherRewardType = 'free_package' | 'discount_percent' | 'discount_fixed';
 
 export interface VoucherRedemptionRecord {
   id: string;
@@ -16,12 +18,19 @@ export interface VoucherRedemptionRecord {
   packageName: string;
   durationValue: number;
   durationUnit: DurationUnit;
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  originalPriceIdr: number;
+  discountAmountIdr: number;
+  finalPriceIdr: number;
   redeemedAt: string;
 }
 
 export interface StoredVoucherRecord {
   id: string;
   code: string;
+  rewardType: VoucherRewardType;
+  discountValue: number;
   /** Empty array = berlaku untuk semua paket aktif; otherwise restricted to specific package IDs. */
   applicablePackageIds: string[];
   maxUses: number;
@@ -39,12 +48,16 @@ export interface PublicVoucherSummary extends StoredVoucherRecord {
   remainingUses: number;
   isExpired: boolean;
   isExhausted: boolean;
+  rewardLabel: string;
   packageLabels: string[];
   redemptions?: VoucherRedemptionRecord[];
 }
 
 export interface VoucherPreviewResult {
   code: string;
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  rewardLabel: string;
   expiresAt: string;
   remainingUses: number;
   maxUses: number;
@@ -57,6 +70,8 @@ export interface VoucherPreviewResult {
     durationUnit: DurationUnit;
     durationLabel: string;
     priceIdr: number;
+    discountAmountIdr: number;
+    finalPriceIdr: number;
   }>;
   autoSelectedPackageId: string | null;
 }
@@ -170,6 +185,95 @@ export function sanitizeVoucherNote(raw: unknown): string {
     .slice(0, 120);
 }
 
+export function normalizeVoucherRewardType(raw: unknown): VoucherRewardType {
+  if (raw === 'discount_percent' || raw === 'discount_fixed') return raw;
+  return 'free_package';
+}
+
+export function sanitizeVoucherDiscount(
+  rewardTypeRaw: unknown,
+  discountValueRaw: unknown
+): { ok: true; rewardType: VoucherRewardType; discountValue: number } | { ok: false; error: string } {
+  const rewardType = normalizeVoucherRewardType(rewardTypeRaw);
+  if (rewardType === 'free_package') {
+    return { ok: true, rewardType, discountValue: 0 };
+  }
+  const n = typeof discountValueRaw === 'number' ? discountValueRaw : Number(discountValueRaw);
+  if (!Number.isFinite(n)) {
+    return { ok: false, error: 'Nilai diskon voucher harus berupa angka yang valid.' };
+  }
+  const intVal = Math.floor(n);
+  if (rewardType === 'discount_percent') {
+    if (intVal < 1 || intVal > 99) {
+      return {
+        ok: false,
+        error:
+          'Diskon persentase harus antara 1% hingga 99%. Untuk gratis 100%, pilih jenis Aktivasi Paket Gratis.',
+      };
+    }
+    return { ok: true, rewardType, discountValue: intVal };
+  }
+  if (intVal < 1 || intVal > 100_000_000) {
+    return {
+      ok: false,
+      error: 'Nominal potongan harga harus antara Rp 1 hingga Rp 100.000.000.',
+    };
+  }
+  return { ok: true, rewardType, discountValue: intVal };
+}
+
+export function calculateVoucherPriceBreakdown(
+  originalPriceIdr: number,
+  rewardTypeRaw: unknown,
+  discountValueRaw: number
+): {
+  originalPriceIdr: number;
+  discountAmountIdr: number;
+  finalPriceIdr: number;
+} {
+  const safePrice = Math.max(0, Math.round(Number(originalPriceIdr) || 0));
+  const rewardType = normalizeVoucherRewardType(rewardTypeRaw);
+  const val = Math.max(0, Math.floor(Number(discountValueRaw) || 0));
+
+  if (rewardType === 'free_package') {
+    return {
+      originalPriceIdr: safePrice,
+      discountAmountIdr: safePrice,
+      finalPriceIdr: 0,
+    };
+  }
+  if (rewardType === 'discount_percent') {
+    const pct = Math.min(99, val);
+    const discountAmountIdr = Math.min(safePrice, Math.round((safePrice * pct) / 100));
+    return {
+      originalPriceIdr: safePrice,
+      discountAmountIdr,
+      finalPriceIdr: Math.max(0, safePrice - discountAmountIdr),
+    };
+  }
+  const discountAmountIdr = Math.min(safePrice, val);
+  return {
+    originalPriceIdr: safePrice,
+    discountAmountIdr,
+    finalPriceIdr: Math.max(0, safePrice - discountAmountIdr),
+  };
+}
+
+export function formatVoucherRewardLabel(
+  rewardTypeRaw: unknown,
+  discountValueRaw: number
+): string {
+  const rewardType = normalizeVoucherRewardType(rewardTypeRaw);
+  const val = Math.max(0, Math.floor(Number(discountValueRaw) || 0));
+  if (rewardType === 'discount_percent') {
+    return `Diskon ${Math.min(99, Math.max(1, val))}%`;
+  }
+  if (rewardType === 'discount_fixed') {
+    return `Potongan ${formatPriceIdr(val)}`;
+  }
+  return 'Gratis 100% (Aktivasi Langsung)';
+}
+
 export function sanitizeVoucherPackageIds(
   raw: unknown,
   allPackages: PremiumPackage[]
@@ -253,6 +357,8 @@ export function toVoucherSummary(
   nowMs = Date.now()
 ): PublicVoucherSummary {
   const status = computeVoucherStatus(voucher, nowMs);
+  const rewardType = normalizeVoucherRewardType(voucher.rewardType);
+  const discountValue = Math.max(0, Math.floor(Number(voucher.discountValue) || 0));
   const pkgById = new Map(allPackages.map((pkg) => [pkg.id, pkg]));
   const packageLabels =
     voucher.applicablePackageIds.length === 0
@@ -266,10 +372,13 @@ export function toVoucherSummary(
 
   return {
     ...voucher,
+    rewardType,
+    discountValue,
     status,
     remainingUses: Math.max(0, voucher.maxUses - voucher.usedCount),
     isExpired: status === 'expired',
     isExhausted: voucher.usedCount >= voucher.maxUses,
+    rewardLabel: formatVoucherRewardLabel(rewardType, discountValue),
     packageLabels,
     ...(redemptions ? { redemptions } : {}),
   };
@@ -372,21 +481,32 @@ export function buildVoucherPreview(
   eligiblePackages: PremiumPackage[],
   selectedPackage: PremiumPackage | null
 ): VoucherPreviewResult {
+  const rewardType = normalizeVoucherRewardType(voucher.rewardType);
+  const discountValue = Math.max(0, Math.floor(Number(voucher.discountValue) || 0));
+
   return {
     code: voucher.code,
+    rewardType,
+    discountValue,
+    rewardLabel: formatVoucherRewardLabel(rewardType, discountValue),
     expiresAt: voucher.expiresAt,
     remainingUses: Math.max(0, voucher.maxUses - voucher.usedCount),
     maxUses: voucher.maxUses,
     note: voucher.note,
     applicablePackageIds: voucher.applicablePackageIds,
-    eligiblePackages: eligiblePackages.map((pkg) => ({
-      id: pkg.id,
-      name: pkg.name,
-      durationValue: pkg.durationValue,
-      durationUnit: pkg.durationUnit,
-      durationLabel: formatDurationLabel(pkg.durationValue, pkg.durationUnit),
-      priceIdr: pkg.priceIdr,
-    })),
+    eligiblePackages: eligiblePackages.map((pkg) => {
+      const pricing = calculateVoucherPriceBreakdown(pkg.priceIdr, rewardType, discountValue);
+      return {
+        id: pkg.id,
+        name: pkg.name,
+        durationValue: pkg.durationValue,
+        durationUnit: pkg.durationUnit,
+        durationLabel: formatDurationLabel(pkg.durationValue, pkg.durationUnit),
+        priceIdr: pkg.priceIdr,
+        discountAmountIdr: pricing.discountAmountIdr,
+        finalPriceIdr: pricing.finalPriceIdr,
+      };
+    }),
     autoSelectedPackageId:
       selectedPackage?.id ?? (eligiblePackages.length === 1 ? eligiblePackages[0].id : null),
   };

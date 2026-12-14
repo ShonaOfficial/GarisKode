@@ -145,6 +145,8 @@ CREATE INDEX IF NOT EXISTS idx_api_keys_hash
 CREATE TABLE IF NOT EXISTS vouchers (
   id TEXT PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
+  reward_type TEXT NOT NULL DEFAULT 'free_package',
+  discount_value INTEGER NOT NULL DEFAULT 0,
   applicable_package_ids TEXT NOT NULL DEFAULT '[]',
   max_uses INTEGER NOT NULL DEFAULT 1,
   used_count INTEGER NOT NULL DEFAULT 0,
@@ -169,6 +171,11 @@ CREATE TABLE IF NOT EXISTS voucher_redemptions (
   package_name TEXT NOT NULL,
   duration_value INTEGER NOT NULL,
   duration_unit TEXT NOT NULL,
+  reward_type TEXT NOT NULL DEFAULT 'free_package',
+  discount_value INTEGER NOT NULL DEFAULT 0,
+  original_price_idr INTEGER NOT NULL DEFAULT 0,
+  discount_amount_idr INTEGER NOT NULL DEFAULT 0,
+  final_price_idr INTEGER NOT NULL DEFAULT 0,
   redeemed_at TEXT NOT NULL,
   UNIQUE(voucher_id, user_id)
 );

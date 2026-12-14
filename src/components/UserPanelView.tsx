@@ -30,6 +30,7 @@ interface UserPanelViewProps {
   onEditDynamicSlug: (slug: string) => void;
   onOpenAccountModal: () => void;
   onOpenPricingModal: () => void;
+  paymentContactUrl?: string;
   onVoucherRedeemed?: (message: string) => Promise<void> | void;
   onLogout: () => Promise<void>;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
@@ -58,6 +59,7 @@ export function UserPanelView({
   onEditDynamicSlug,
   onOpenAccountModal,
   onOpenPricingModal,
+  paymentContactUrl,
   onVoucherRedeemed,
   onLogout,
   onNotify,
@@ -377,6 +379,7 @@ export function UserPanelView({
       {/* Voucher Redemption Box */}
       <VoucherRedeemBox
         user={user}
+        paymentContactUrl={paymentContactUrl}
         surface="panel"
         onOpenAccountModal={onOpenAccountModal}
         onRedeemed={async (message) => {

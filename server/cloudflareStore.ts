@@ -18,9 +18,11 @@ import {
 } from './dynamicQrHelpers.ts';
 import { getSessionSigningSecret } from './oauthHelpers.ts';
 import {
+  normalizeVoucherRewardType,
   parseStoredPackageIdsJson,
   type StoredVoucherRecord,
   type VoucherRedemptionRecord,
+  type VoucherRewardType,
 } from './voucherHelpers.ts';
 
 export type UserRole = 'admin' | 'user';
@@ -552,6 +554,8 @@ async function ensureD1Schema(): Promise<void> {
         CREATE TABLE IF NOT EXISTS vouchers (
           id TEXT PRIMARY KEY,
           code TEXT NOT NULL UNIQUE,
+          reward_type TEXT NOT NULL DEFAULT 'free_package',
+          discount_value INTEGER NOT NULL DEFAULT 0,
           applicable_package_ids TEXT NOT NULL DEFAULT '[]',
           max_uses INTEGER NOT NULL DEFAULT 1,
           used_count INTEGER NOT NULL DEFAULT 0,
@@ -563,6 +567,12 @@ async function ensureD1Schema(): Promise<void> {
           updated_at TEXT NOT NULL
         )
       `);
+      await executeD1Query(
+        "ALTER TABLE vouchers ADD COLUMN reward_type TEXT NOT NULL DEFAULT 'free_package'"
+      ).catch(() => undefined);
+      await executeD1Query(
+        'ALTER TABLE vouchers ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0'
+      ).catch(() => undefined);
       await executeD1Query(
         'CREATE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code)'
       );
@@ -577,10 +587,30 @@ async function ensureD1Schema(): Promise<void> {
           package_name TEXT NOT NULL,
           duration_value INTEGER NOT NULL,
           duration_unit TEXT NOT NULL,
+          reward_type TEXT NOT NULL DEFAULT 'free_package',
+          discount_value INTEGER NOT NULL DEFAULT 0,
+          original_price_idr INTEGER NOT NULL DEFAULT 0,
+          discount_amount_idr INTEGER NOT NULL DEFAULT 0,
+          final_price_idr INTEGER NOT NULL DEFAULT 0,
           redeemed_at TEXT NOT NULL,
           UNIQUE(voucher_id, user_id)
         )
       `);
+      await executeD1Query(
+        "ALTER TABLE voucher_redemptions ADD COLUMN reward_type TEXT NOT NULL DEFAULT 'free_package'"
+      ).catch(() => undefined);
+      await executeD1Query(
+        'ALTER TABLE voucher_redemptions ADD COLUMN discount_value INTEGER NOT NULL DEFAULT 0'
+      ).catch(() => undefined);
+      await executeD1Query(
+        'ALTER TABLE voucher_redemptions ADD COLUMN original_price_idr INTEGER NOT NULL DEFAULT 0'
+      ).catch(() => undefined);
+      await executeD1Query(
+        'ALTER TABLE voucher_redemptions ADD COLUMN discount_amount_idr INTEGER NOT NULL DEFAULT 0'
+      ).catch(() => undefined);
+      await executeD1Query(
+        'ALTER TABLE voucher_redemptions ADD COLUMN final_price_idr INTEGER NOT NULL DEFAULT 0'
+      ).catch(() => undefined);
       await executeD1Query(
         'CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_voucher ON voucher_redemptions(voucher_id, redeemed_at DESC)'
       );
@@ -2503,6 +2533,8 @@ export async function adminRevokeApiKeyById(keyId: string): Promise<boolean> {
 interface D1VoucherRow {
   id: string;
   code: string;
+  reward_type?: string | null;
+  discount_value?: number | null;
   applicable_package_ids: string;
   max_uses: number;
   used_count: number;
@@ -2524,6 +2556,11 @@ interface D1VoucherRedemptionRow {
   package_name: string;
   duration_value: number;
   duration_unit: string;
+  reward_type?: string | null;
+  discount_value?: number | null;
+  original_price_idr?: number | null;
+  discount_amount_idr?: number | null;
+  final_price_idr?: number | null;
   redeemed_at: string;
 }
 
@@ -2531,6 +2568,8 @@ function mapD1Voucher(row: D1VoucherRow): StoredVoucherRecord {
   return {
     id: row.id,
     code: row.code,
+    rewardType: normalizeVoucherRewardType(row.reward_type),
+    discountValue: Math.max(0, Math.floor(Number(row.discount_value) || 0)),
     applicablePackageIds: parseStoredPackageIdsJson(row.applicable_package_ids),
     maxUses: Math.max(1, Number(row.max_uses) || 1),
     usedCount: Math.max(0, Number(row.used_count) || 0),
@@ -2560,6 +2599,11 @@ function mapD1VoucherRedemption(row: D1VoucherRedemptionRow): VoucherRedemptionR
     packageName: row.package_name,
     durationValue: Math.max(1, Number(row.duration_value) || 1),
     durationUnit: unit,
+    rewardType: normalizeVoucherRewardType(row.reward_type),
+    discountValue: Math.max(0, Math.floor(Number(row.discount_value) || 0)),
+    originalPriceIdr: Math.max(0, Math.floor(Number(row.original_price_idr) || 0)),
+    discountAmountIdr: Math.max(0, Math.floor(Number(row.discount_amount_idr) || 0)),
+    finalPriceIdr: Math.max(0, Math.floor(Number(row.final_price_idr) || 0)),
     redeemedAt: row.redeemed_at,
   };
 }
@@ -2573,13 +2617,13 @@ export async function listAllVouchers(): Promise<{
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const vRows = await executeD1Query<D1VoucherRow>(
-      `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+      `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
        FROM vouchers
        ORDER BY created_at DESC
        LIMIT 500`
     );
     const rRows = await executeD1Query<D1VoucherRedemptionRow>(
-      `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at
+      `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, reward_type, discount_value, original_price_idr, discount_amount_idr, final_price_idr, redeemed_at
        FROM voucher_redemptions
        ORDER BY redeemed_at DESC
        LIMIT 2000`
@@ -2593,12 +2637,23 @@ export async function listAllVouchers(): Promise<{
   }
 
   const store = readLocalStore();
-  const vouchers = [...(store.vouchers ?? [])].sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt)
-  );
-  const redemptions = [...(store.voucherRedemptions ?? [])].sort((a, b) =>
-    b.redeemedAt.localeCompare(a.redeemedAt)
-  );
+  const vouchers = [...(store.vouchers ?? [])]
+    .map((v) => ({
+      ...v,
+      rewardType: normalizeVoucherRewardType(v.rewardType),
+      discountValue: Math.max(0, Math.floor(Number(v.discountValue) || 0)),
+    }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const redemptions = [...(store.voucherRedemptions ?? [])]
+    .map((r) => ({
+      ...r,
+      rewardType: normalizeVoucherRewardType(r.rewardType),
+      discountValue: Math.max(0, Math.floor(Number(r.discountValue) || 0)),
+      originalPriceIdr: Math.max(0, Math.floor(Number(r.originalPriceIdr) || 0)),
+      discountAmountIdr: Math.max(0, Math.floor(Number(r.discountAmountIdr) || 0)),
+      finalPriceIdr: Math.max(0, Math.floor(Number(r.finalPriceIdr) || 0)),
+    }))
+    .sort((a, b) => b.redeemedAt.localeCompare(a.redeemedAt));
   for (const r of redemptions) {
     const list = redemptionsByVoucherId.get(r.voucherId) ?? [];
     list.push(r);
@@ -2614,7 +2669,7 @@ export async function findVoucherByCode(code: string): Promise<StoredVoucherReco
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1VoucherRow>(
-      `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+      `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
        FROM vouchers
        WHERE UPPER(code) = ?
        LIMIT 1`,
@@ -2624,7 +2679,14 @@ export async function findVoucherByCode(code: string): Promise<StoredVoucherReco
   }
 
   const store = readLocalStore();
-  return (store.vouchers ?? []).find((v) => v.code.toUpperCase() === normalized) ?? null;
+  const match = (store.vouchers ?? []).find((v) => v.code.toUpperCase() === normalized) ?? null;
+  return match
+    ? {
+        ...match,
+        rewardType: normalizeVoucherRewardType(match.rewardType),
+        discountValue: Math.max(0, Math.floor(Number(match.discountValue) || 0)),
+      }
+    : null;
 }
 
 export async function findVoucherById(id: string): Promise<StoredVoucherRecord | null> {
@@ -2634,7 +2696,7 @@ export async function findVoucherById(id: string): Promise<StoredVoucherRecord |
   if (isCloudflareD1Configured()) {
     await ensureD1Schema();
     const rows = await executeD1Query<D1VoucherRow>(
-      `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+      `SELECT id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
        FROM vouchers
        WHERE id = ?
        LIMIT 1`,
@@ -2644,7 +2706,14 @@ export async function findVoucherById(id: string): Promise<StoredVoucherRecord |
   }
 
   const store = readLocalStore();
-  return (store.vouchers ?? []).find((v) => v.id === clean) ?? null;
+  const match = (store.vouchers ?? []).find((v) => v.id === clean) ?? null;
+  return match
+    ? {
+        ...match,
+        rewardType: normalizeVoucherRewardType(match.rewardType),
+        discountValue: Math.max(0, Math.floor(Number(match.discountValue) || 0)),
+      }
+    : null;
 }
 
 export async function hasUserRedeemedVoucher(
@@ -2669,6 +2738,8 @@ export async function hasUserRedeemedVoucher(
 export async function createVoucherRecords(
   items: Array<{
     code: string;
+    rewardType: VoucherRewardType;
+    discountValue: number;
     applicablePackageIds: string[];
     maxUses: number;
     expiresAt: string;
@@ -2680,6 +2751,8 @@ export async function createVoucherRecords(
   const records: StoredVoucherRecord[] = items.map((item) => ({
     id: `vch_${crypto.randomUUID()}`,
     code: item.code.trim().toUpperCase(),
+    rewardType: normalizeVoucherRewardType(item.rewardType),
+    discountValue: Math.max(0, Math.floor(Number(item.discountValue) || 0)),
     applicablePackageIds: [...item.applicablePackageIds],
     maxUses: item.maxUses,
     usedCount: 0,
@@ -2695,11 +2768,13 @@ export async function createVoucherRecords(
     await ensureD1Schema();
     for (const rec of records) {
       await executeD1Query(
-        `INSERT INTO vouchers (id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?)`,
+        `INSERT INTO vouchers (id, code, reward_type, discount_value, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?)`,
         [
           rec.id,
           rec.code,
+          rec.rewardType,
+          rec.discountValue,
           JSON.stringify(rec.applicablePackageIds),
           rec.maxUses,
           rec.expiresAt,
@@ -2729,6 +2804,8 @@ export async function createVoucherRecords(
 export async function updateVoucherRecord(
   id: string,
   patch: {
+    rewardType?: VoucherRewardType;
+    discountValue?: number;
     applicablePackageIds?: string[];
     maxUses?: number;
     expiresAt?: string;
@@ -2741,6 +2818,8 @@ export async function updateVoucherRecord(
 
   const updated: StoredVoucherRecord = {
     ...existing,
+    rewardType: patch.rewardType ?? existing.rewardType,
+    discountValue: patch.discountValue !== undefined ? patch.discountValue : existing.discountValue,
     applicablePackageIds: patch.applicablePackageIds ?? existing.applicablePackageIds,
     maxUses: patch.maxUses ?? existing.maxUses,
     expiresAt: patch.expiresAt ?? existing.expiresAt,
@@ -2753,9 +2832,11 @@ export async function updateVoucherRecord(
     await ensureD1Schema();
     await executeD1Query(
       `UPDATE vouchers
-       SET applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
+       SET reward_type = ?, discount_value = ?, applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
        WHERE id = ?`,
       [
+        updated.rewardType,
+        updated.discountValue,
         JSON.stringify(updated.applicablePackageIds),
         updated.maxUses,
         updated.expiresAt,
@@ -2807,6 +2888,11 @@ export async function claimVoucherRedemptionAtomic(input: {
   packageName: string;
   durationValue: number;
   durationUnit: DurationUnit;
+  rewardType: VoucherRewardType;
+  discountValue: number;
+  originalPriceIdr: number;
+  discountAmountIdr: number;
+  finalPriceIdr: number;
 }): Promise<
   | { ok: true; redemption: VoucherRedemptionRecord }
   | { ok: false; statusCode: number; error: string }
@@ -2822,6 +2908,11 @@ export async function claimVoucherRedemptionAtomic(input: {
     packageName: input.packageName,
     durationValue: input.durationValue,
     durationUnit: input.durationUnit,
+    rewardType: input.rewardType,
+    discountValue: input.discountValue,
+    originalPriceIdr: input.originalPriceIdr,
+    discountAmountIdr: input.discountAmountIdr,
+    finalPriceIdr: input.finalPriceIdr,
     redeemedAt: now,
   };
 
@@ -2830,8 +2921,8 @@ export async function claimVoucherRedemptionAtomic(input: {
     try {
       await executeD1Query(
         `INSERT INTO voucher_redemptions
-          (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, reward_type, discount_value, original_price_idr, discount_amount_idr, final_price_idr, redeemed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           redemption.id,
           redemption.voucherId,
@@ -2842,6 +2933,11 @@ export async function claimVoucherRedemptionAtomic(input: {
           redemption.packageName,
           redemption.durationValue,
           redemption.durationUnit,
+          redemption.rewardType,
+          redemption.discountValue,
+          redemption.originalPriceIdr,
+          redemption.discountAmountIdr,
+          redemption.finalPriceIdr,
           redemption.redeemedAt,
         ]
       );

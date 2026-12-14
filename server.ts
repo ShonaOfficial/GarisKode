@@ -85,16 +85,20 @@ import {
 } from './server/dynamicQrHelpers.ts';
 import {
   buildVoucherPreview,
+  calculateVoucherPriceBreakdown,
   evaluateVoucherForRedemption,
+  formatVoucherRewardLabel,
   generateVoucherCode,
   normalizeVoucherCode,
   sanitizeVoucherBatchCount,
+  sanitizeVoucherDiscount,
   sanitizeVoucherExpiresAt,
   sanitizeVoucherMaxUses,
   sanitizeVoucherNote,
   sanitizeVoucherPackageIds,
   toVoucherSummary,
   validateVoucherCode,
+  type VoucherRewardType,
 } from './server/voucherHelpers.ts';
 import {
   CodeApiValidationError,
@@ -108,6 +112,7 @@ import {
   calculatePremiumExpirationIso,
   clampDurationValue,
   formatDurationLabel,
+  formatPriceIdr,
   sanitizeDurationUnit,
   type PlanTier,
 } from './server/planHelpers.ts';
@@ -2753,6 +2758,8 @@ app.post('/api/admin/vouchers', requireAllowedOrigin, async (req, res) => {
       code?: unknown;
       prefix?: unknown;
       quantity?: unknown;
+      rewardType?: unknown;
+      discountValue?: unknown;
       applicablePackageIds?: unknown;
       maxUses?: unknown;
       expiresAt?: unknown;
@@ -2760,6 +2767,12 @@ app.post('/api/admin/vouchers', requireAllowedOrigin, async (req, res) => {
     };
 
     const settings = await getSiteSettings();
+    const discountRes = sanitizeVoucherDiscount(body.rewardType, body.discountValue);
+    if (!discountRes.ok) {
+      res.status(400).json({ error: discountRes.error });
+      return;
+    }
+
     const pkgRes = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
     if (!pkgRes.ok) {
       res.status(400).json({ error: pkgRes.error });
@@ -2819,6 +2832,8 @@ app.post('/api/admin/vouchers', requireAllowedOrigin, async (req, res) => {
     const created = await createVoucherRecords(
       codesToCreate.map((code) => ({
         code,
+        rewardType: discountRes.rewardType,
+        discountValue: discountRes.discountValue,
         applicablePackageIds: pkgRes.packageIds,
         maxUses: usesRes.maxUses,
         expiresAt: expRes.expiresAt,
@@ -2849,6 +2864,8 @@ app.patch('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
     }
 
     const body = (req.body || {}) as {
+      rewardType?: unknown;
+      discountValue?: unknown;
       applicablePackageIds?: unknown;
       maxUses?: unknown;
       expiresAt?: unknown;
@@ -2858,12 +2875,27 @@ app.patch('/api/admin/vouchers/:id', requireAllowedOrigin, async (req, res) => {
 
     const settings = await getSiteSettings();
     const patch: {
+      rewardType?: VoucherRewardType;
+      discountValue?: number;
       applicablePackageIds?: string[];
       maxUses?: number;
       expiresAt?: string;
       active?: boolean;
       note?: string;
     } = {};
+
+    if (body.rewardType !== undefined || body.discountValue !== undefined) {
+      const nextRewardTypeRaw = body.rewardType !== undefined ? body.rewardType : existing.rewardType;
+      const nextDiscountRaw =
+        body.discountValue !== undefined ? body.discountValue : existing.discountValue;
+      const discountRes = sanitizeVoucherDiscount(nextRewardTypeRaw, nextDiscountRaw);
+      if (!discountRes.ok) {
+        res.status(400).json({ error: discountRes.error });
+        return;
+      }
+      patch.rewardType = discountRes.rewardType;
+      patch.discountValue = discountRes.discountValue;
+    }
 
     if (body.applicablePackageIds !== undefined) {
       const pkgRes = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
@@ -3027,6 +3059,14 @@ app.post('/api/vouchers/redeem', requireAllowedOrigin, async (req, res) => {
     }
 
     const selectedPkg = evalRes.selectedPackage;
+    const rewardType = evalRes.voucher.rewardType;
+    const discountValue = evalRes.voucher.discountValue;
+    const pricing = calculateVoucherPriceBreakdown(
+      selectedPkg.priceIdr,
+      rewardType,
+      discountValue
+    );
+
     const claimed = await claimVoucherRedemptionAtomic({
       voucherId: evalRes.voucher.id,
       userId: user.id,
@@ -3036,6 +3076,11 @@ app.post('/api/vouchers/redeem', requireAllowedOrigin, async (req, res) => {
       packageName: selectedPkg.name,
       durationValue: selectedPkg.durationValue,
       durationUnit: selectedPkg.durationUnit,
+      rewardType,
+      discountValue,
+      originalPriceIdr: pricing.originalPriceIdr,
+      discountAmountIdr: pricing.discountAmountIdr,
+      finalPriceIdr: pricing.finalPriceIdr,
     });
 
     if (!claimed.ok) {
@@ -3043,30 +3088,64 @@ app.post('/api/vouchers/redeem', requireAllowedOrigin, async (req, res) => {
       return;
     }
 
-    const isAlreadyLifetime = user.planTier === 'premium' && user.premiumExpiresAt === null;
-    const nextExpiresAt = isAlreadyLifetime
-      ? null
-      : calculatePremiumExpirationIso({
-          durationValue: selectedPkg.durationValue,
-          durationUnit: selectedPkg.durationUnit,
-          lifetime: false,
-          extendFrom: user.planTier === 'premium' ? user.premiumExpiresAt : null,
-        });
-
-    const updatedUser = await updateUserSubscription(user.id, 'premium', nextExpiresAt);
     const durationLabel = formatDurationLabel(selectedPkg.durationValue, selectedPkg.durationUnit);
 
+    if (rewardType === 'free_package') {
+      const isAlreadyLifetime = user.planTier === 'premium' && user.premiumExpiresAt === null;
+      const nextExpiresAt = isAlreadyLifetime
+        ? null
+        : calculatePremiumExpirationIso({
+            durationValue: selectedPkg.durationValue,
+            durationUnit: selectedPkg.durationUnit,
+            lifetime: false,
+            extendFrom: user.planTier === 'premium' ? user.premiumExpiresAt : null,
+          });
+
+      const updatedUser = await updateUserSubscription(user.id, 'premium', nextExpiresAt);
+
+      await createUserNotification(user.id, {
+        title: 'Voucher Berhasil Ditukarkan',
+        message: `Kode voucher ${evalRes.voucher.code} mengaktifkan ${selectedPkg.name} (${durationLabel}).`,
+        tone: 'success',
+        category: 'account',
+      });
+
+      res.json({
+        ok: true,
+        mode: 'free_package',
+        message: `Voucher ${evalRes.voucher.code} berhasil ditukarkan! ${selectedPkg.name} (${durationLabel}) aktif.`,
+        user: updatedUser ? toPublicUser(updatedUser) : toPublicUser(user),
+      });
+      return;
+    }
+
+    const rewardLabel = formatVoucherRewardLabel(rewardType, discountValue);
     await createUserNotification(user.id, {
-      title: 'Voucher Berhasil Ditukarkan',
-      message: `Kode voucher ${evalRes.voucher.code} mengaktifkan ${selectedPkg.name} (${durationLabel}).`,
+      title: 'Voucher Diskon Diklaim',
+      message: `Kode ${evalRes.voucher.code} (${rewardLabel}) diklaim untuk ${selectedPkg.name}. Total bayar: ${formatPriceIdr(pricing.finalPriceIdr)}.`,
       tone: 'success',
       category: 'account',
     });
 
     res.json({
       ok: true,
-      message: `Voucher ${evalRes.voucher.code} berhasil ditukarkan! ${selectedPkg.name} (${durationLabel}) aktif.`,
-      user: updatedUser ? toPublicUser(updatedUser) : toPublicUser(user),
+      mode: 'discount',
+      message: `Kode diskon ${evalRes.voucher.code} (${rewardLabel}) berhasil diklaim! Total bayar menjadi ${formatPriceIdr(pricing.finalPriceIdr)}.`,
+      user: toPublicUser(user),
+      discountClaim: {
+        code: evalRes.voucher.code,
+        rewardType,
+        discountValue,
+        rewardLabel,
+        packageId: selectedPkg.id,
+        packageName: selectedPkg.name,
+        durationLabel,
+        originalPriceIdr: pricing.originalPriceIdr,
+        discountAmountIdr: pricing.discountAmountIdr,
+        finalPriceIdr: pricing.finalPriceIdr,
+        userEmail: user.email,
+        claimedAt: claimed.redemption.redeemedAt,
+      },
     });
   } catch (err) {
     console.error('Redeem voucher error:', err);

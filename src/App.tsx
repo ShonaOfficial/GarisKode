@@ -556,6 +556,7 @@ export default function App() {
             onEditDynamicSlug={handleEditDynamicInStudio}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             onOpenPricingModal={handleOpenPricing}
+            paymentContactUrl={siteConfig.paymentContactUrl}
             onVoucherRedeemed={async (message) => {
               await auth.refreshSession();
               void refreshNotifications();

@@ -23,7 +23,7 @@ import {
   type PremiumPackage,
 } from '../../server/planHelpers';
 import { generateVoucherCode } from '../../server/voucherHelpers';
-import type { AdminVoucherItem, VoucherStatus } from '../types/barcode';
+import type { AdminVoucherItem, VoucherRewardType, VoucherStatus } from '../types/barcode';
 import { parseApiJson } from '../utils/apiClient';
 
 interface AdminVoucherPanelProps {
@@ -95,6 +95,8 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
   const [manualCode, setManualCode] = useState('');
   const [autoPrefix, setAutoPrefix] = useState('GK');
   const [autoQuantity, setAutoQuantity] = useState<number>(1);
+  const [rewardType, setRewardType] = useState<VoucherRewardType>('free_package');
+  const [discountValue, setDiscountValue] = useState<number>(20);
   const [packageScope, setPackageScope] = useState<'specific' | 'all'>(() =>
     premiumPackages.length > 0 ? 'specific' : 'all'
   );
@@ -118,6 +120,8 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
 
   // Edit voucher modal state
   const [editingVoucher, setEditingVoucher] = useState<AdminVoucherItem | null>(null);
+  const [editRewardType, setEditRewardType] = useState<VoucherRewardType>('free_package');
+  const [editDiscountValue, setEditDiscountValue] = useState<number>(20);
   const [editScope, setEditScope] = useState<'specific' | 'all'>('all');
   const [editPackageIds, setEditPackageIds] = useState<string[]>([]);
   const [editMaxUses, setEditMaxUses] = useState<number>(1);
@@ -206,6 +210,15 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
       return;
     }
 
+    if (rewardType === 'discount_percent' && (discountValue < 1 || discountValue > 99)) {
+      onNotify('Diskon persentase harus antara 1% hingga 99%.', 'error');
+      return;
+    }
+    if (rewardType === 'discount_fixed' && (discountValue < 1 || discountValue > 100_000_000)) {
+      onNotify('Nominal potongan harga harus antara Rp 1 hingga Rp 100.000.000.', 'error');
+      return;
+    }
+
     setCreating(true);
     try {
       const res = await fetch('/api/admin/vouchers', {
@@ -217,6 +230,8 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
           code: createMode === 'manual' ? manualCode.trim() : undefined,
           prefix: createMode === 'auto' ? autoPrefix.trim() || 'GK' : undefined,
           quantity: createMode === 'auto' ? autoQuantity : 1,
+          rewardType,
+          discountValue: rewardType === 'free_package' ? 0 : discountValue,
           applicablePackageIds: packageScope === 'all' ? [] : selectedPackageIds,
           maxUses,
           expiresAt: expDate.toISOString(),
@@ -302,6 +317,14 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
 
   const openEditModal = (item: AdminVoucherItem) => {
     setEditingVoucher(item);
+    setEditRewardType(item.rewardType ?? 'free_package');
+    setEditDiscountValue(
+      item.rewardType === 'discount_fixed'
+        ? Math.max(1000, item.discountValue || 10000)
+        : item.rewardType === 'discount_percent'
+          ? Math.min(99, Math.max(1, item.discountValue || 20))
+          : 20
+    );
     setEditScope(item.applicablePackageIds.length === 0 ? 'all' : 'specific');
     setEditPackageIds([...item.applicablePackageIds]);
     setEditMaxUses(item.maxUses);
@@ -321,6 +344,20 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
       onNotify('Pilih minimal satu paket tujuan atau pilih Semua Paket Aktif.', 'error');
       return;
     }
+    if (
+      editRewardType === 'discount_percent' &&
+      (editDiscountValue < 1 || editDiscountValue > 99)
+    ) {
+      onNotify('Diskon persentase harus antara 1% hingga 99%.', 'error');
+      return;
+    }
+    if (
+      editRewardType === 'discount_fixed' &&
+      (editDiscountValue < 1 || editDiscountValue > 100_000_000)
+    ) {
+      onNotify('Nominal potongan harga harus antara Rp 1 hingga Rp 100.000.000.', 'error');
+      return;
+    }
     const expDate = new Date(editExpiresLocal);
     if (!Number.isFinite(expDate.getTime())) {
       onNotify('Format tanggal masa berlaku tidak valid.', 'error');
@@ -334,6 +371,8 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          rewardType: editRewardType,
+          discountValue: editRewardType === 'free_package' ? 0 : editDiscountValue,
           applicablePackageIds: editScope === 'all' ? [] : editPackageIds,
           maxUses: editMaxUses,
           expiresAt: expDate.toISOString(),
@@ -641,6 +680,147 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
               </div>
             </div>
 
+            {/* Voucher Reward Type: Free Activation vs Discount % vs Fixed Rp */}
+            <div className="space-y-2.5 pt-1">
+              <label className="text-xs font-semibold text-[var(--text-primary)] block">
+                Jenis Manfaat Voucher
+              </label>
+              <div
+                role="group"
+                aria-label="Jenis manfaat voucher"
+                className="ui-well inline-flex flex-wrap p-1 rounded-xl"
+              >
+                <button
+                  type="button"
+                  onClick={() => setRewardType('free_package')}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    rewardType === 'free_package'
+                      ? 'ui-seg-active text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Gratis 100% (Aktivasi)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRewardType('discount_percent');
+                    setDiscountValue((prev) => (prev >= 1 && prev <= 99 ? prev : 20));
+                  }}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    rewardType === 'discount_percent'
+                      ? 'ui-seg-active text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Diskon Persen (%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRewardType('discount_fixed');
+                    setDiscountValue((prev) => (prev >= 1000 ? prev : 15000));
+                  }}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                    rewardType === 'discount_fixed'
+                      ? 'ui-seg-active text-[var(--text-primary)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  Potongan Harga (Rp)
+                </button>
+              </div>
+
+              {rewardType === 'free_package' ? (
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Pengguna yang menukarkan kode ini langsung mendapat akses Premium gratis sesuai durasi paket yang dipilih.
+                </p>
+              ) : rewardType === 'discount_percent' ? (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-32">
+                      <input
+                        type="number"
+                        min={1}
+                        max={99}
+                        value={discountValue}
+                        onChange={(e) =>
+                          setDiscountValue(Math.min(99, Math.max(1, Number(e.target.value) || 1)))
+                        }
+                        aria-label="Persentase diskon"
+                        className="w-full h-10 pl-3.5 pr-8 rounded-xl text-xs sm:text-sm font-mono tabular-nums ui-input"
+                      />
+                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[var(--text-muted)]">
+                        %
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[10, 20, 30, 50, 75].map((pct) => (
+                        <button
+                          key={pct}
+                          type="button"
+                          onClick={() => setDiscountValue(pct)}
+                          className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold font-mono tabular-nums cursor-pointer transition-colors ${
+                            discountValue === pct
+                              ? 'ui-mode-active'
+                              : 'ui-well text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {pct}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Memotong harga paket sebesar {discountValue}% saat pengguna mengecek/mengklaim kode sebelum pembayaran ke Admin.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative w-44">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[var(--text-muted)]">
+                        Rp
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={100000000}
+                        step={1000}
+                        value={discountValue}
+                        onChange={(e) =>
+                          setDiscountValue(
+                            Math.min(100_000_000, Math.max(1, Number(e.target.value) || 1000))
+                          )
+                        }
+                        aria-label="Nominal potongan harga"
+                        className="w-full h-10 pl-9 pr-3.5 rounded-xl text-xs sm:text-sm font-mono tabular-nums ui-input"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[10000, 20000, 50000, 100000].map((amt) => (
+                        <button
+                          key={amt}
+                          type="button"
+                          onClick={() => setDiscountValue(amt)}
+                          className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold font-mono tabular-nums cursor-pointer transition-colors ${
+                            discountValue === amt
+                              ? 'ui-mode-active'
+                              : 'ui-well text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {formatPriceIdr(amt)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Mengurangi harga paket sebesar {formatPriceIdr(discountValue)} (maksimal sebesar harga paket).
+                  </p>
+                </div>
+              )}
+            </div>
+
             {/* Optional campaign note */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-[var(--text-primary)] block">
@@ -912,6 +1092,18 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
                         <span className={`text-xs font-bold ${statusMeta.className}`}>
                           {statusMeta.label}
                         </span>
+                        <span className="text-[var(--text-muted)]" aria-hidden="true">
+                          ·
+                        </span>
+                        <span
+                          className={`text-xs font-semibold font-mono tabular-nums ${
+                            item.rewardType === 'free_package'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-[var(--accent-readable)]'
+                          }`}
+                        >
+                          {item.rewardLabel}
+                        </span>
                         {item.note && (
                           <>
                             <span className="text-[var(--text-muted)]" aria-hidden="true">
@@ -1058,8 +1250,11 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
                                 </span>
                               </div>
                               <div className="text-[11px] text-[var(--text-secondary)] font-mono tabular-nums shrink-0">
-                                {r.packageName} ({formatDurationLabel(r.durationValue, r.durationUnit)}) ·{' '}
-                                {formatDateTimeId(r.redeemedAt)}
+                                {r.packageName} ({formatDurationLabel(r.durationValue, r.durationUnit)})
+                                {r.rewardType && r.rewardType !== 'free_package'
+                                  ? ` · ${formatPriceIdr(r.originalPriceIdr)} → ${formatPriceIdr(r.finalPriceIdr)} (Hemat ${formatPriceIdr(r.discountAmountIdr)})`
+                                  : ' · Gratis 100%'}{' '}
+                                · {formatDateTimeId(r.redeemedAt)}
                               </div>
                             </div>
                           ))}
@@ -1136,6 +1331,94 @@ export function AdminVoucherPanel({ premiumPackages, onNotify }: AdminVoucherPan
                     className="w-full h-10 px-3 rounded-xl text-xs font-mono tabular-nums ui-input"
                   />
                 </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-semibold text-[var(--text-primary)] block">
+                  Jenis Manfaat Voucher
+                </label>
+                <div className="ui-well inline-flex flex-wrap p-0.5 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setEditRewardType('free_package')}
+                    className={`h-8 px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      editRewardType === 'free_package'
+                        ? 'ui-seg-active text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Gratis 100%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditRewardType('discount_percent');
+                      setEditDiscountValue((prev) => (prev >= 1 && prev <= 99 ? prev : 20));
+                    }}
+                    className={`h-8 px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      editRewardType === 'discount_percent'
+                        ? 'ui-seg-active text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Diskon (%)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditRewardType('discount_fixed');
+                      setEditDiscountValue((prev) => (prev >= 1000 ? prev : 15000));
+                    }}
+                    className={`h-8 px-2.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                      editRewardType === 'discount_fixed'
+                        ? 'ui-seg-active text-[var(--text-primary)]'
+                        : 'text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Potongan (Rp)
+                  </button>
+                </div>
+
+                {editRewardType === 'discount_percent' && (
+                  <div className="relative w-32">
+                    <input
+                      type="number"
+                      min={1}
+                      max={99}
+                      value={editDiscountValue}
+                      onChange={(e) =>
+                        setEditDiscountValue(Math.min(99, Math.max(1, Number(e.target.value) || 1)))
+                      }
+                      aria-label="Edit persentase diskon"
+                      className="w-full h-10 pl-3 pr-8 rounded-xl text-xs font-mono tabular-nums ui-input"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[var(--text-muted)]">
+                      %
+                    </span>
+                  </div>
+                )}
+
+                {editRewardType === 'discount_fixed' && (
+                  <div className="relative w-44">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-mono text-[var(--text-muted)]">
+                      Rp
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100000000}
+                      step={1000}
+                      value={editDiscountValue}
+                      onChange={(e) =>
+                        setEditDiscountValue(
+                          Math.min(100_000_000, Math.max(1, Number(e.target.value) || 1000))
+                        )
+                      }
+                      aria-label="Edit nominal potongan harga"
+                      className="w-full h-10 pl-9 pr-3 rounded-xl text-xs font-mono tabular-nums ui-input"
+                    />
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
