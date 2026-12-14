@@ -422,3 +422,243 @@ export function buildDynamicAnalyticsReport(params: {
     recentEvents,
   };
 }
+
+export interface UserDailyScanSummary {
+  days: number;
+  startDate: string;
+  endDate: string;
+  selectedLinkId: string | null;
+  activeLinksCount: number;
+  totalScans: number;
+  totalViews: number;
+  periodScans: number;
+  periodViews: number;
+  todayScans: number;
+  todayViews: number;
+  averageDailyScans: number;
+  trendPercent: number | null;
+  peakDay: { date: string; scans: number; views: number } | null;
+  daily: DynamicAnalyticsDailyPoint[];
+  devices: DynamicAnalyticsBreakdownItem[];
+}
+
+export interface SummaryDateWindow {
+  days: number;
+  startDate: string;
+  endDate: string;
+  startMs: number;
+  endMs: number;
+  prevStartMs: number;
+  queryStartIso: string;
+  queryEndIso: string;
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseStrictUtcDate(raw: string): number | null {
+  if (!ISO_DATE_RE.test(raw)) return null;
+  const [y, m, d] = raw.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 0, 0, 0, 0));
+  if (
+    dt.getUTCFullYear() !== y ||
+    dt.getUTCMonth() !== m - 1 ||
+    dt.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return dt.getTime();
+}
+
+export function resolveSummaryDateWindow(
+  input: {
+    daysRaw?: unknown;
+    startDateRaw?: unknown;
+    endDateRaw?: unknown;
+  },
+  now = new Date()
+): { ok: true; window: SummaryDateWindow } | { ok: false; error: string } {
+  const todayStartMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+    0,
+    0,
+    0,
+    0
+  );
+  const startRaw = typeof input.startDateRaw === 'string' ? input.startDateRaw.trim() : '';
+  const endRaw = typeof input.endDateRaw === 'string' ? input.endDateRaw.trim() : '';
+
+  if (startRaw || endRaw) {
+    if (!startRaw || !endRaw) {
+      return { ok: false, error: 'Tanggal awal dan tanggal akhir harus diisi keduanya.' };
+    }
+    const startMs = parseStrictUtcDate(startRaw);
+    const endDayStartMs = parseStrictUtcDate(endRaw);
+    if (startMs === null || endDayStartMs === null) {
+      return { ok: false, error: 'Format tanggal harus YYYY-MM-DD yang valid.' };
+    }
+    if (startMs > endDayStartMs) {
+      return { ok: false, error: 'Tanggal awal tidak boleh lebih besar dari tanggal akhir.' };
+    }
+    const maxAllowedEndMs = todayStartMs + 86_400_000;
+    if (endDayStartMs > maxAllowedEndMs) {
+      return { ok: false, error: 'Tanggal akhir tidak boleh melebihi hari ini.' };
+    }
+    const days = Math.floor((endDayStartMs - startMs) / 86_400_000) + 1;
+    if (days > 90) {
+      return { ok: false, error: 'Rentang waktu kustom maksimal 90 hari.' };
+    }
+    const endMs = endDayStartMs + 86_400_000 - 1;
+    const prevStartMs = startMs - days * 86_400_000;
+    return {
+      ok: true,
+      window: {
+        days,
+        startDate: startRaw,
+        endDate: endRaw,
+        startMs,
+        endMs,
+        prevStartMs,
+        queryStartIso: new Date(prevStartMs).toISOString(),
+        queryEndIso: new Date(endMs).toISOString(),
+      },
+    };
+  }
+
+  const parsedDays = Number(input.daysRaw);
+  const allowedPreset = [7, 14, 30, 90].includes(parsedDays) ? parsedDays : 14;
+  const startMs = todayStartMs - (allowedPreset - 1) * 86_400_000;
+  const endMs = todayStartMs + 86_400_000 - 1;
+  const prevStartMs = startMs - allowedPreset * 86_400_000;
+  return {
+    ok: true,
+    window: {
+      days: allowedPreset,
+      startDate: new Date(startMs).toISOString().slice(0, 10),
+      endDate: new Date(todayStartMs).toISOString().slice(0, 10),
+      startMs,
+      endMs,
+      prevStartMs,
+      queryStartIso: new Date(prevStartMs).toISOString(),
+      queryEndIso: new Date(endMs).toISOString(),
+    },
+  };
+}
+
+export function buildUserDailyScanSummary(params: {
+  window: SummaryDateWindow;
+  selectedLinkId: string | null;
+  activeLinksCount: number;
+  totalScans: number;
+  totalViews: number;
+  events: DynamicLinkEventRecord[];
+  now?: Date;
+}): UserDailyScanSummary {
+  const { window } = params;
+  const now = params.now ?? new Date();
+  const todayKey = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  )
+    .toISOString()
+    .slice(0, 10);
+
+  const dailyMap = new Map<string, { scans: number; views: number }>();
+  for (let i = 0; i < window.days; i++) {
+    const key = new Date(window.startMs + i * 86_400_000).toISOString().slice(0, 10);
+    dailyMap.set(key, { scans: 0, views: 0 });
+  }
+
+  let periodScans = 0;
+  let periodViews = 0;
+  let prevPeriodScans = 0;
+  let todayScans = 0;
+  let todayViews = 0;
+  const deviceCounts = new Map<string, number>();
+  let totalPeriodEvents = 0;
+
+  for (const ev of params.events) {
+    const ms = Date.parse(ev.createdAt);
+    if (!Number.isFinite(ms)) continue;
+
+    if (ms >= window.prevStartMs && ms < window.startMs) {
+      if (ev.eventType === 'scan') prevPeriodScans += 1;
+      continue;
+    }
+    if (ms < window.startMs || ms > window.endMs) continue;
+
+    totalPeriodEvents += 1;
+    const dayKey = ev.createdAt.slice(0, 10);
+    const bucket = dailyMap.get(dayKey);
+    if (bucket) {
+      if (ev.eventType === 'scan') bucket.scans += 1;
+      else bucket.views += 1;
+    }
+
+    if (ev.eventType === 'scan') {
+      periodScans += 1;
+      if (dayKey === todayKey) todayScans += 1;
+    } else {
+      periodViews += 1;
+      if (dayKey === todayKey) todayViews += 1;
+    }
+
+    const deviceLabel =
+      ev.deviceType === 'mobile'
+        ? 'HP (Mobile)'
+        : ev.deviceType === 'tablet'
+          ? 'Tablet'
+          : 'Desktop';
+    deviceCounts.set(deviceLabel, (deviceCounts.get(deviceLabel) || 0) + 1);
+  }
+
+  const daily: DynamicAnalyticsDailyPoint[] = Array.from(dailyMap.entries()).map(
+    ([date, val]) => ({
+      date,
+      scans: val.scans,
+      views: val.views,
+    })
+  );
+
+  let peakDay: { date: string; scans: number; views: number } | null = null;
+  for (const pt of daily) {
+    if (pt.scans === 0 && pt.views === 0) continue;
+    if (
+      !peakDay ||
+      pt.scans > peakDay.scans ||
+      (pt.scans === peakDay.scans && pt.views > peakDay.views)
+    ) {
+      peakDay = { date: pt.date, scans: pt.scans, views: pt.views };
+    }
+  }
+
+  let trendPercent: number | null = null;
+  if (prevPeriodScans > 0) {
+    trendPercent = Math.round(((periodScans - prevPeriodScans) / prevPeriodScans) * 100);
+  } else if (periodScans > 0) {
+    trendPercent = 100;
+  }
+
+  const averageDailyScans =
+    window.days > 0 ? Math.round((periodScans / window.days) * 10) / 10 : 0;
+
+  return {
+    days: window.days,
+    startDate: window.startDate,
+    endDate: window.endDate,
+    selectedLinkId: params.selectedLinkId,
+    activeLinksCount: params.activeLinksCount,
+    totalScans: params.totalScans,
+    totalViews: params.totalViews,
+    periodScans,
+    periodViews,
+    todayScans,
+    todayViews,
+    averageDailyScans,
+    trendPercent,
+    peakDay,
+    daily,
+    devices: buildBreakdown(deviceCounts, totalPeriodEvents),
+  };
+}
+

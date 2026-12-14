@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   name TEXT NOT NULL,
   key_prefix TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
+  encrypted_secret TEXT,
   request_count INTEGER NOT NULL DEFAULT 0,
   last_used_at TEXT,
   revoked_at TEXT,
@@ -140,3 +141,37 @@ CREATE INDEX IF NOT EXISTS idx_api_keys_user_created
 
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash
   ON api_keys(key_hash);
+
+CREATE TABLE IF NOT EXISTS vouchers (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  applicable_package_ids TEXT NOT NULL DEFAULT '[]',
+  max_uses INTEGER NOT NULL DEFAULT 1,
+  used_count INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_vouchers_code
+  ON vouchers(code);
+
+CREATE TABLE IF NOT EXISTS voucher_redemptions (
+  id TEXT PRIMARY KEY,
+  voucher_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  user_email TEXT NOT NULL,
+  user_name TEXT NOT NULL,
+  package_id TEXT NOT NULL,
+  package_name TEXT NOT NULL,
+  duration_value INTEGER NOT NULL,
+  duration_unit TEXT NOT NULL,
+  redeemed_at TEXT NOT NULL,
+  UNIQUE(voucher_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_voucher
+  ON voucher_redemptions(voucher_id, redeemed_at DESC);

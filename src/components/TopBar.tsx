@@ -166,13 +166,13 @@ export function TopBar({
         : 'Menu');
 
   return (
-    <header ref={headerRef} className="sticky top-0 z-40 ui-header">
-      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-6">
+    <header ref={headerRef} className="sticky top-0 z-40 w-full ui-header">
+      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
         {/* Zone 1: Brand mark + single-line wordmark */}
         <button
           type="button"
           onClick={() => navigateAndClose('studio')}
-          className="inline-flex items-center gap-2 sm:gap-2.5 min-w-0 min-h-[40px] sm:min-h-[44px] font-display text-base sm:text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg cursor-pointer"
+          className="inline-flex items-center gap-2 sm:gap-2.5 min-w-0 min-h-[40px] sm:min-h-[44px] font-display text-base sm:text-lg font-bold tracking-tight hover:opacity-90 transition-opacity whitespace-nowrap shrink focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent)] rounded-lg cursor-pointer"
         >
           <span
             aria-hidden="true"
@@ -180,7 +180,7 @@ export function TopBar({
           >
             <ScanBarcode className="w-4 h-4 sm:w-[18px] sm:h-[18px] text-[var(--accent-readable)]" />
           </span>
-          <span className="ui-brand-gradient">GarisKode</span>
+          <span className="ui-brand-gradient truncate">GarisKode</span>
         </button>
 
         {/* Zone 2 (Desktop): Clean Single-Row Nav + "Lainnya" Dropdown */}
@@ -314,15 +314,16 @@ export function TopBar({
 
         {/* Zone 3: Mobile Navigation Dropdown + Theme (Desktop) + Notifications + Panel User/Admin Dropdown */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Mobile Main Menu Dropdown Trigger (replaces crowded bottom footer bar!) */}
-          <div className="md:hidden">
+          {/* Mobile Main Menu Dropdown Trigger (compact icon on <sm to prevent horizontal overflow) */}
+          <div className="md:hidden shrink-0">
             <button
               type="button"
               onClick={() => toggleMenu('mobile-nav')}
               aria-haspopup="menu"
               aria-expanded={openDropdown === 'mobile-nav'}
-              aria-label="Buka menu navigasi"
-              className={`btn btn-sm h-10 min-h-0 px-3 text-xs rounded-xl ui-btn whitespace-nowrap ${
+              aria-label={`Buka menu navigasi (${activeMobileLabel})`}
+              title={activeMobileLabel}
+              className={`btn btn-sm h-9 w-9 sm:h-10 sm:w-auto min-h-0 p-0 sm:px-3 text-xs rounded-xl ui-btn whitespace-nowrap ${
                 openDropdown === 'mobile-nav'
                   ? 'ui-btn-primary'
                   : 'ui-btn-secondary'
@@ -333,9 +334,11 @@ export function TopBar({
               ) : (
                 <Menu className="w-4 h-4 shrink-0 text-[var(--accent-readable)]" aria-hidden="true" />
               )}
-              <span className="max-w-[82px] truncate font-semibold">{activeMobileLabel}</span>
+              <span className="hidden sm:inline max-w-[96px] truncate font-semibold">
+                {activeMobileLabel}
+              </span>
               <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform duration-200 shrink-0 ${
+                className={`hidden sm:inline w-3.5 h-3.5 transition-transform duration-200 shrink-0 ${
                   openDropdown === 'mobile-nav' ? 'rotate-180' : ''
                 }`}
                 aria-hidden="true"
@@ -422,7 +425,9 @@ export function TopBar({
             )}
           </div>
 
-          <PWAInstallButton />
+          <div className="hidden md:flex shrink-0">
+            <PWAInstallButton />
+          </div>
 
           <NotificationsMenu
             notifications={notifications}
@@ -440,7 +445,7 @@ export function TopBar({
                 role="status"
                 aria-busy="true"
                 aria-label="Memeriksa sesi akun"
-                className="h-10 rounded-xl ui-btn ui-btn-secondary flex items-center justify-center gap-1.5 px-2 sm:px-2.5 pointer-events-none select-none"
+                className="h-9 w-9 sm:w-auto sm:h-10 rounded-xl ui-btn ui-btn-secondary flex items-center justify-center gap-1.5 p-0 sm:px-2.5 pointer-events-none select-none"
               >
                 <span
                   aria-hidden="true"
@@ -452,7 +457,7 @@ export function TopBar({
                 />
                 <span
                   aria-hidden="true"
-                  className="w-3.5 h-3.5 rounded bg-[var(--well-bg)] animate-pulse shrink-0"
+                  className="hidden sm:inline-block w-3.5 h-3.5 rounded bg-[var(--well-bg)] animate-pulse shrink-0"
                 />
               </div>
             ) : (
@@ -462,7 +467,7 @@ export function TopBar({
                 aria-haspopup="menu"
                 aria-expanded={openDropdown === 'panel'}
                 aria-label={user ? `Menu Panel ${user.name}` : 'Panel User & Masuk'}
-                className={`relative h-10 rounded-xl ui-btn flex items-center justify-center gap-1.5 px-2 sm:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                className={`relative h-9 w-9 sm:w-auto sm:h-10 rounded-xl ui-btn flex items-center justify-center gap-1.5 p-0 sm:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                   isPanelActive || openDropdown === 'panel'
                     ? 'ui-btn-secondary border-[var(--accent)]/55'
                     : 'ui-btn-secondary'
@@ -486,7 +491,7 @@ export function TopBar({
                       {user.role === 'admin' ? 'Panel Admin' : user.name.split(' ')[0]}
                     </span>
                     <ChevronDown
-                      className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                      className={`hidden sm:inline w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
                         openDropdown === 'panel' ? 'rotate-180' : ''
                       }`}
                       aria-hidden="true"
@@ -499,7 +504,7 @@ export function TopBar({
                       Panel User
                     </span>
                     <ChevronDown
-                      className={`w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                      className={`hidden sm:inline w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
                         openDropdown === 'panel' ? 'rotate-180' : ''
                       }`}
                       aria-hidden="true"
@@ -513,7 +518,7 @@ export function TopBar({
               <div
                 role="menu"
                 aria-label="Panel User dan Admin"
-                className="absolute right-0 mt-2.5 w-72 max-w-[calc(100vw-1.5rem)] ui-dropdown rounded-2xl p-2 z-50 animate-fade-in"
+                className="fixed sm:absolute right-3 sm:right-0 top-[60px] sm:top-auto sm:mt-2.5 w-[calc(100vw-1.5rem)] sm:w-72 ui-dropdown rounded-2xl p-2 z-50 animate-fade-in"
               >
                 {user ? (
                   <>

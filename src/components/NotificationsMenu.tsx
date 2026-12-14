@@ -122,7 +122,7 @@ export function NotificationsMenu({
         <div
           role="dialog"
           aria-label="Pusat Notifikasi"
-          className="absolute right-0 mt-2 w-[min(92vw,360px)] ui-dropdown rounded-2xl overflow-hidden z-50 animate-fade-in"
+          className="fixed sm:absolute right-3 sm:right-0 top-[60px] sm:top-auto sm:mt-2 w-[calc(100vw-1.5rem)] sm:w-[360px] ui-dropdown rounded-2xl overflow-hidden z-50 animate-fade-in"
         >
           <div className="px-4 py-3 border-b ui-divider flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
