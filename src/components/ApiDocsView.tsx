@@ -25,6 +25,7 @@ import { useApiKeys, type UserApiKeyItem } from '../hooks/useApiKeys';
 
 interface ApiDocsViewProps {
   user: AuthUser | null;
+  isAuthLoading?: boolean;
   canonicalOrigin?: string;
   siteConfig?: PublicSiteConfig;
   hasFeature?: (key: FeatureKey) => boolean;
@@ -69,6 +70,7 @@ function formatDateTimeShort(iso: string | null): string {
 
 export function ApiDocsView({
   user,
+  isAuthLoading = false,
   canonicalOrigin,
   siteConfig,
   hasFeature,
@@ -1004,7 +1006,7 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               batas kuota lebih tinggi dan memantau jumlah pemakaian API Anda.
             </p>
           </div>
-          {user && (
+          {!isAuthLoading && user && (
             <div className="flex items-center gap-2 shrink-0">
               <span className="text-xs font-semibold px-3 py-1.5 rounded-xl ui-well text-[var(--text-primary)]">
                 Total Hit:{' '}
@@ -1028,7 +1030,29 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           )}
         </div>
 
-        {!user ? (
+        {isAuthLoading ? (
+          <div
+            role="status"
+            aria-busy="true"
+            aria-label="Memuat status API Key"
+            className="ui-well rounded-xl p-5 space-y-3 animate-pulse"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[var(--panel-bg)] shrink-0" />
+                <div className="space-y-2">
+                  <div className="h-4 w-56 rounded bg-[var(--panel-bg)]" />
+                  <div className="h-3 w-72 max-w-full rounded bg-[var(--panel-bg)]" />
+                </div>
+              </div>
+              <div className="h-10 w-36 rounded-xl bg-[var(--panel-bg)] shrink-0" />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <div className="h-12 rounded-xl bg-[var(--panel-bg)]" />
+              <div className="h-12 rounded-xl bg-[var(--panel-bg)]" />
+            </div>
+          </div>
+        ) : !user ? (
           <div className="ui-well rounded-xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <span className="w-10 h-10 rounded-xl ui-btn-primary text-white flex items-center justify-center shrink-0">

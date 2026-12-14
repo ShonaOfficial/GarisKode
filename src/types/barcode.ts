@@ -214,25 +214,6 @@ export interface DynamicQrAnalyticsReport {
   }>;
 }
 
-export interface UserDailyScanSummary {
-  days: number;
-  startDate: string;
-  endDate: string;
-  selectedLinkId: string | null;
-  activeLinksCount: number;
-  totalScans: number;
-  totalViews: number;
-  periodScans: number;
-  periodViews: number;
-  todayScans: number;
-  todayViews: number;
-  averageDailyScans: number;
-  trendPercent: number | null;
-  peakDay: DynamicAnalyticsDailyPoint | null;
-  daily: DynamicAnalyticsDailyPoint[];
-  devices: DynamicAnalyticsBreakdownItem[];
-}
-
 export interface SavedBarcodeItem {
   id: string;
   label: string;
@@ -399,6 +380,25 @@ export interface AppNotification {
   createdAt: string;
 }
 
+export interface UserDailyScanSummary {
+  days: number;
+  startDate: string;
+  endDate: string;
+  selectedLinkId: string | null;
+  activeLinksCount: number;
+  totalScans: number;
+  totalViews: number;
+  periodScans: number;
+  periodViews: number;
+  todayScans: number;
+  todayViews: number;
+  averageDailyScans: number;
+  trendPercent: number | null;
+  peakDay: { date: string; scans: number; views: number } | null;
+  daily: DynamicAnalyticsDailyPoint[];
+  devices: DynamicAnalyticsBreakdownItem[];
+}
+
 export type VoucherStatus = 'active' | 'expired' | 'exhausted' | 'disabled';
 
 export interface VoucherRedemptionRecord {
@@ -410,7 +410,7 @@ export interface VoucherRedemptionRecord {
   packageId: string;
   packageName: string;
   durationValue: number;
-  durationUnit: DurationUnit;
+  durationUnit: 'days' | 'months' | 'years';
   redeemedAt: string;
 }
 
@@ -445,7 +445,7 @@ export interface VoucherPreviewResult {
     id: string;
     name: string;
     durationValue: number;
-    durationUnit: DurationUnit;
+    durationUnit: 'days' | 'months' | 'years';
     durationLabel: string;
     priceIdr: number;
   }>;

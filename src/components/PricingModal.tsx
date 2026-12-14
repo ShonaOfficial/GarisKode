@@ -29,19 +29,21 @@ interface PricingModalProps {
   open: boolean;
   onClose: () => void;
   user: AuthUser | null;
+  isAuthLoading?: boolean;
   featureAccess: FeatureAccessMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
   lockedFeatureKey: FeatureKey | null;
   onOpenAccountModal: () => void;
-  onVoucherRedeemed: (message: string) => Promise<void> | void;
+  onVoucherRedeemed?: (message: string) => Promise<void> | void;
 }
 
 export function PricingModal({
   open,
   onClose,
   user,
+  isAuthLoading = false,
   featureAccess,
   premiumPackages,
   paymentContactNote,
@@ -59,8 +61,10 @@ export function PricingModal({
   useEffect(() => {
     if (!open) {
       setSelectedVoucherPkg(null);
-      return;
     }
+  }, [open]);
+  useEffect(() => {
+    if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -74,7 +78,9 @@ export function PricingModal({
   const safeContactHref = getSafeExternalUrl(paymentContactUrl);
   const freeFeatures = FEATURE_CATALOG.filter((f) => featureAccess[f.key] !== 'premium');
   const premiumFeatures = FEATURE_CATALOG.filter((f) => featureAccess[f.key] === 'premium');
-  const planStatusText = formatRemainingPlanLabel(user);
+  const planStatusText = isAuthLoading
+    ? 'Memeriksa status akun...'
+    : formatRemainingPlanLabel(user);
   const isUserPremium = Boolean(user && (user.role === 'admin' || user.isPremiumActive));
 
   return (
@@ -131,7 +137,7 @@ export function PricingModal({
                   </p>
                 </div>
               </div>
-              {!user && (
+              {!isAuthLoading && !user && (
                 <button
                   type="button"
                   onClick={() => {
@@ -257,8 +263,9 @@ export function PricingModal({
                       ) : (
                         <button
                           type="button"
+                          disabled={isAuthLoading}
                           onClick={() => {
-                            if (!user) {
+                            if (!isAuthLoading && !user) {
                               onClose();
                               onOpenAccountModal();
                             }
@@ -268,19 +275,26 @@ export function PricingModal({
                           }`}
                         >
                           <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>{user ? 'Hubungi Admin untuk Aktivasi' : 'Masuk untuk Aktivasi'}</span>
+                          <span>
+                            {isAuthLoading
+                              ? 'Memeriksa sesi...'
+                              : user
+                                ? 'Hubungi Admin untuk Aktivasi'
+                                : 'Masuk untuk Aktivasi'}
+                          </span>
                         </button>
                       )}
+
                       <button
                         type="button"
                         onClick={() => {
                           setSelectedVoucherPkg({ id: pkg.id, name: pkg.name });
                           voucherBoxRef.current?.scrollIntoView({
                             behavior: 'smooth',
-                            block: 'nearest',
+                            block: 'center',
                           });
                         }}
-                        className="w-full h-8 px-3 rounded-lg text-[11px] font-semibold text-[var(--accent-readable)] hover:bg-[var(--accent-soft)] transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="w-full py-1.5 text-[11px] font-semibold text-[var(--accent-readable)] hover:underline inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
                         <Ticket className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Pakai Voucher untuk Paket Ini</span>
@@ -304,7 +318,11 @@ export function PricingModal({
                 onClose();
                 onOpenAccountModal();
               }}
-              onRedeemed={onVoucherRedeemed}
+              onRedeemed={async (message) => {
+                if (onVoucherRedeemed) {
+                  await onVoucherRedeemed(message);
+                }
+              }}
               compact
             />
           </div>
@@ -378,7 +396,7 @@ export function PricingModal({
               )}
             </p>
             <div className="flex items-center gap-2 shrink-0">
-              {!user && (
+              {!isAuthLoading && !user && (
                 <button
                   type="button"
                   onClick={() => {

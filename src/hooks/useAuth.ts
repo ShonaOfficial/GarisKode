@@ -347,6 +347,7 @@ export function useAuth() {
   return {
     user: state.user,
     loading: state.loading,
+    isAuthLoading: state.loading,
     canClaimAdmin: state.canClaimAdmin,
     canResetViaGoogle: state.canResetViaGoogle,
     storageMode: state.storageMode,

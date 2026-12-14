@@ -50,6 +50,7 @@ interface DynamicQrPanelProps {
   links: DynamicQrLink[];
   loadingLinks: boolean;
   isSignedIn: boolean;
+  isAuthLoading?: boolean;
   hasFeature: (key: FeatureKey) => boolean;
   onRequirePremium: (key: FeatureKey) => void;
   onOpenAccountModal: () => void;
@@ -161,6 +162,7 @@ export function DynamicQrPanel({
   links,
   loadingLinks,
   isSignedIn,
+  isAuthLoading = false,
   hasFeature,
   onRequirePremium,
   onOpenAccountModal,
@@ -269,6 +271,36 @@ export function DynamicQrPanel({
   ]);
 
   const encodedPreview = cleanSlug ? `${baseUrl}${cleanSlug}` : '';
+
+  if (isAuthLoading) {
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Memeriksa sesi QR Dinamis"
+        className="ui-well rounded-2xl p-4 sm:p-5 space-y-3 animate-pulse"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="h-3.5 w-36 rounded bg-[var(--panel-bg)]" />
+          <div className="flex items-center gap-2">
+            <div className="h-5 w-16 rounded-lg bg-[var(--panel-bg)]" />
+            <div className="h-5 w-16 rounded-lg bg-[var(--panel-bg)]" />
+          </div>
+        </div>
+        <div className="h-11 w-full rounded-xl bg-[var(--panel-bg)]" />
+        <div className="grid grid-cols-3 gap-1.5">
+          <div className="h-9 rounded-lg bg-[var(--panel-bg)]" />
+          <div className="h-9 rounded-lg bg-[var(--panel-bg)]" />
+          <div className="h-9 rounded-lg bg-[var(--panel-bg)]" />
+        </div>
+        <div className="h-11 w-full rounded-xl bg-[var(--panel-bg)]" />
+        <div className="flex items-center gap-2 pt-1">
+          <div className="h-10 flex-1 rounded-xl bg-[var(--panel-bg)]" />
+          <div className="h-10 w-24 rounded-xl bg-[var(--panel-bg)]" />
+        </div>
+      </div>
+    );
+  }
 
   if (!isSignedIn) {
     return (

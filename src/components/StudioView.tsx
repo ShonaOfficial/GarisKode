@@ -87,6 +87,7 @@ interface StudioViewProps {
   onOpenScannerTest: () => void;
   onOpenAccountModal: () => void;
   isSignedIn: boolean;
+  isAuthLoading?: boolean;
   hasFeature: (key: FeatureKey) => boolean;
   onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
@@ -110,6 +111,7 @@ export function StudioView({
   onOpenScannerTest,
   onOpenAccountModal,
   isSignedIn,
+  isAuthLoading = false,
   hasFeature,
   onRequirePremium,
   onNotify,
@@ -183,11 +185,12 @@ export function StudioView({
   const effectivePngScale: PngScale = !canExportPngHd && pngScale > 1 ? 1 : pngScale;
 
   useEffect(() => {
+    if (isAuthLoading) return;
     if (activeDrawer === 'color' && !canColorGradient) setActiveDrawer('none');
     if (activeDrawer === 'logo' && !canLogo) setActiveDrawer('none');
     if (activeDrawer === 'frame' && !canFrame) setActiveDrawer('none');
     if (activeDrawer === 'layout' && !isQr && !canLayout1d) setActiveDrawer('none');
-  }, [activeDrawer, canColorGradient, canFrame, canLayout1d, canLogo, isQr]);
+  }, [activeDrawer, canColorGradient, canFrame, canLayout1d, canLogo, isAuthLoading, isQr]);
 
   const linearSymbologies = useMemo(
     () => SYMBOLOGIES.filter((s) => s.id !== 'QRCODE'),
@@ -953,13 +956,14 @@ export function StudioView({
                 />
               </div>
 
-              {config.qrMode === 'dynamic' && canDynamicQr ? (
+              {config.qrMode === 'dynamic' && (isAuthLoading || canDynamicQr) ? (
                 <DynamicQrPanel
                   slug={config.dynamicSlug}
                   baseUrl={config.dynamicBaseUrl}
                   links={dynamicLinks}
                   loadingLinks={loadingDynamicLinks}
                   isSignedIn={isSignedIn}
+                  isAuthLoading={isAuthLoading}
                   hasFeature={hasFeature}
                   onRequirePremium={onRequirePremium}
                   onOpenAccountModal={onOpenAccountModal}

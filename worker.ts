@@ -42,7 +42,6 @@ import {
   type DynamicContentType,
   type DynamicLinkEventRecord,
 } from './server/dynamicQrHelpers.ts';
-import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 import {
   buildVoucherPreview,
   evaluateVoucherForRedemption,
@@ -54,12 +53,12 @@ import {
   sanitizeVoucherMaxUses,
   sanitizeVoucherNote,
   sanitizeVoucherPackageIds,
-  sanitizeVoucherPrefix,
   toVoucherSummary,
   validateVoucherCode,
   type StoredVoucherRecord,
   type VoucherRedemptionRecord,
 } from './server/voucherHelpers.ts';
+import { sealApiKeySecret, unsealApiKeySecret } from './server/apiKeyCrypto.ts';
 
 interface D1PreparedStatementLike {
   bind(...values: unknown[]): D1PreparedStatementLike;
@@ -899,19 +898,22 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
       updated_at TEXT NOT NULL
     )`
   );
-  await runD1(env, 'CREATE UNIQUE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code)');
+  await runD1(
+    env,
+    'CREATE INDEX IF NOT EXISTS idx_vouchers_code ON vouchers(code)'
+  );
   await runD1(
     env,
     `CREATE TABLE IF NOT EXISTS voucher_redemptions (
       id TEXT PRIMARY KEY,
       voucher_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
-      user_email TEXT NOT NULL DEFAULT '',
-      user_name TEXT NOT NULL DEFAULT '',
+      user_email TEXT NOT NULL,
+      user_name TEXT NOT NULL,
       package_id TEXT NOT NULL,
       package_name TEXT NOT NULL,
-      duration_value INTEGER NOT NULL DEFAULT 1,
-      duration_unit TEXT NOT NULL DEFAULT 'months',
+      duration_value INTEGER NOT NULL,
+      duration_unit TEXT NOT NULL,
       redeemed_at TEXT NOT NULL,
       UNIQUE(voucher_id, user_id)
     )`
@@ -921,22 +923,6 @@ async function ensureSchema(env: WorkerEnv): Promise<void> {
     'CREATE INDEX IF NOT EXISTS idx_voucher_redemptions_voucher ON voucher_redemptions(voucher_id, redeemed_at DESC)'
   );
   schemaReadyForKey = key;
-}
-
-const workerVoucherAttempts = new Map<string, { count: number; resetAt: number }>();
-
-function checkWorkerVoucherRateLimit(userId: string): boolean {
-  const now = Date.now();
-  const windowMs = 10 * 60 * 1000;
-  const maxAttempts = 15;
-  const cur = workerVoucherAttempts.get(userId);
-  if (!cur || cur.resetAt <= now) {
-    workerVoucherAttempts.set(userId, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-  if (cur.count >= maxAttempts) return false;
-  cur.count += 1;
-  return true;
 }
 
 interface WorkerD1VoucherRow {
@@ -975,7 +961,7 @@ function mapWorkerVoucher(row: WorkerD1VoucherRow): StoredVoucherRecord {
     usedCount: Math.max(0, Number(row.used_count) || 0),
     expiresAt: row.expires_at,
     active: Boolean(row.active),
-    note: row.note || '',
+    note: row.note ?? '',
     createdBy: row.created_by ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -983,19 +969,40 @@ function mapWorkerVoucher(row: WorkerD1VoucherRow): StoredVoucherRecord {
 }
 
 function mapWorkerVoucherRedemption(row: WorkerD1VoucherRedemptionRow): VoucherRedemptionRecord {
+  const unit =
+    row.duration_unit === 'days' ||
+    row.duration_unit === 'months' ||
+    row.duration_unit === 'years'
+      ? row.duration_unit
+      : 'months';
   return {
     id: row.id,
     voucherId: row.voucher_id,
     userId: row.user_id,
-    userEmail: row.user_email || '',
-    userName: row.user_name || '',
+    userEmail: row.user_email,
+    userName: row.user_name,
     packageId: row.package_id,
     packageName: row.package_name,
     durationValue: Math.max(1, Number(row.duration_value) || 1),
-    durationUnit:
-      row.duration_unit === 'days' || row.duration_unit === 'years' ? row.duration_unit : 'months',
+    durationUnit: unit,
     redeemedAt: row.redeemed_at,
   };
+}
+
+const workerVoucherAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkWorkerVoucherRateLimit(key: string): boolean {
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const maxAttempts = 15;
+  const existing = workerVoucherAttempts.get(key);
+  if (!existing || existing.resetAt <= now) {
+    workerVoucherAttempts.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (existing.count >= maxAttempts) return false;
+  existing.count += 1;
+  return true;
 }
 
 const WORKER_MAX_PDF_BYTES = 5 * 1024 * 1024;
@@ -3178,27 +3185,23 @@ export default {
           const user = await resolveSessionUser(request, env);
           if (!user) {
             return jsonResponse(
-              { error: 'Masuk akun untuk melihat statistik pemindaian harian Anda.' },
+              { error: 'Masuk akun untuk melihat statistik pemindaian harian.' },
               401
             );
           }
 
-          const windowResult = resolveSummaryDateWindow({
-            days: url.searchParams.get('days'),
-            startDate: url.searchParams.get('startDate'),
-            endDate: url.searchParams.get('endDate'),
+          const windowRes = resolveSummaryDateWindow({
+            daysRaw: url.searchParams.get('days'),
+            startDateRaw: url.searchParams.get('startDate'),
+            endDateRaw: url.searchParams.get('endDate'),
           });
-          if (!windowResult.ok) {
-            return jsonResponse({ error: windowResult.error }, 400);
+          if (!windowRes.ok) {
+            return jsonResponse({ error: windowRes.error }, 400);
           }
 
-          const rawLinkId = (url.searchParams.get('linkId') || '').trim() || null;
-          if (rawLinkId && rawLinkId.length > 80) {
-            return jsonResponse({ error: 'ID QR Dinamis tidak valid.' }, 400);
-          }
-
+          const linkIdParam = url.searchParams.get('linkId')?.trim() || null;
           await ensureSchema(env);
-          const linkRows = await runD1<WorkerD1DynamicRow>(
+          const allLinks = await runD1<WorkerD1DynamicRow>(
             env,
             `SELECT ${WORKER_DYNAMIC_COLUMNS}
              FROM dynamic_links
@@ -3208,55 +3211,47 @@ export default {
             [user.id]
           );
 
-          let scopedLinks = linkRows;
-          if (rawLinkId) {
-            const matched = linkRows.find((row) => row.id === rawLinkId);
+          let selectedLinkId: string | null = null;
+          let scopedLinks = allLinks;
+          if (linkIdParam) {
+            const matched = allLinks.find((l) => l.id === linkIdParam);
             if (!matched) {
-              return jsonResponse(
-                { error: 'QR Dinamis tidak ditemukan atau bukan milik akun Anda.' },
-                404
-              );
+              return jsonResponse({ error: 'QR Dinamis yang dipilih tidak ditemukan.' }, 404);
             }
+            selectedLinkId = matched.id;
             scopedLinks = [matched];
           }
 
-          const evRows = rawLinkId
-            ? await runD1<{
-                id: string;
-                link_id: string;
-                event_type: string;
-                device_type: string;
-                os: string;
-                browser: string;
-                created_at: string;
-              }>(
-                env,
-                `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
-                 FROM dynamic_link_events e
-                 INNER JOIN dynamic_links l ON l.id = e.link_id
-                 WHERE l.user_id = ? AND e.link_id = ? AND e.created_at >= ? AND e.created_at <= ?
-                 ORDER BY e.created_at DESC
-                 LIMIT 5000`,
-                [user.id, rawLinkId, windowResult.startIso, windowResult.endIso]
-              )
-            : await runD1<{
-                id: string;
-                link_id: string;
-                event_type: string;
-                device_type: string;
-                os: string;
-                browser: string;
-                created_at: string;
-              }>(
-                env,
-                `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
-                 FROM dynamic_link_events e
-                 INNER JOIN dynamic_links l ON l.id = e.link_id
-                 WHERE l.user_id = ? AND e.created_at >= ? AND e.created_at <= ?
-                 ORDER BY e.created_at DESC
-                 LIMIT 5000`,
-                [user.id, windowResult.startIso, windowResult.endIso]
-              );
+          const totalScans = scopedLinks.reduce((acc, r) => acc + (Number(r.scan_count) || 0), 0);
+          const totalViews = scopedLinks.reduce((acc, r) => acc + (Number(r.view_count) || 0), 0);
+          const activeLinksCount = scopedLinks.filter((r) => Boolean(r.active)).length;
+
+          const sql = selectedLinkId
+            ? `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
+               FROM dynamic_link_events e
+               INNER JOIN dynamic_links l ON l.id = e.link_id
+               WHERE l.user_id = ? AND e.link_id = ? AND e.created_at >= ? AND e.created_at <= ?
+               ORDER BY e.created_at DESC
+               LIMIT 5000`
+            : `SELECT e.id, e.link_id, e.event_type, e.device_type, e.os, e.browser, e.created_at
+               FROM dynamic_link_events e
+               INNER JOIN dynamic_links l ON l.id = e.link_id
+               WHERE l.user_id = ? AND e.created_at >= ? AND e.created_at <= ?
+               ORDER BY e.created_at DESC
+               LIMIT 5000`;
+          const sqlParams = selectedLinkId
+            ? [user.id, selectedLinkId, windowRes.window.queryStartIso, windowRes.window.queryEndIso]
+            : [user.id, windowRes.window.queryStartIso, windowRes.window.queryEndIso];
+
+          const evRows = await runD1<{
+            id: string;
+            link_id: string;
+            event_type: string;
+            device_type: string;
+            os: string;
+            browser: string;
+            created_at: string;
+          }>(env, sql, sqlParams);
 
           const events: DynamicLinkEventRecord[] = evRows.map((row) => ({
             id: row.id,
@@ -3271,15 +3266,9 @@ export default {
             createdAt: row.created_at,
           }));
 
-          const totalScans = scopedLinks.reduce((sum, item) => sum + (Number(item.scan_count) || 0), 0);
-          const totalViews = scopedLinks.reduce((sum, item) => sum + (Number(item.view_count) || 0), 0);
-          const activeLinksCount = scopedLinks.filter((item) => Boolean(item.active)).length;
-
           const summary = buildUserDailyScanSummary({
-            days: windowResult.days,
-            startDate: windowResult.startDate,
-            endDate: windowResult.endDate,
-            selectedLinkId: rawLinkId,
+            window: windowRes.window,
+            selectedLinkId,
             activeLinksCount,
             totalScans,
             totalViews,
@@ -3888,463 +3877,6 @@ export default {
           return jsonResponse({ user: toPublicUser(env, updated) });
         }
 
-        if (method === 'GET' && pathname === '/api/admin/vouchers') {
-          const user = await resolveSessionUser(request, env);
-          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
-          if (effectiveRole(env, user) !== 'admin') {
-            return jsonResponse({ error: 'Hanya Admin website yang dapat mengelola voucher.' }, 403);
-          }
-          await ensureSchema(env);
-          const settings = await loadSiteSettings(env);
-          const rows = await runD1<WorkerD1VoucherRow>(
-            env,
-            `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
-             FROM vouchers
-             ORDER BY created_at DESC
-             LIMIT 500`
-          );
-          const redemptionRows = await runD1<WorkerD1VoucherRedemptionRow>(
-            env,
-            `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at
-             FROM voucher_redemptions
-             ORDER BY redeemed_at DESC
-             LIMIT 1000`
-          );
-          const byVoucher = new Map<string, VoucherRedemptionRecord[]>();
-          for (const r of redemptionRows) {
-            const mapped = mapWorkerVoucherRedemption(r);
-            const list = byVoucher.get(mapped.voucherId) ?? [];
-            list.push(mapped);
-            byVoucher.set(mapped.voucherId, list);
-          }
-          const summaries = rows.map((row) => {
-            const v = mapWorkerVoucher(row);
-            return toVoucherSummary(v, settings.premiumPackages, byVoucher.get(v.id) ?? []);
-          });
-          const stats = {
-            total: summaries.length,
-            active: summaries.filter((v) => v.status === 'active').length,
-            expired: summaries.filter((v) => v.status === 'expired').length,
-            exhausted: summaries.filter((v) => v.status === 'exhausted').length,
-            disabled: summaries.filter((v) => v.status === 'disabled').length,
-            totalRedemptions: summaries.reduce((sum, v) => sum + v.usedCount, 0),
-          };
-          return jsonResponse({ vouchers: summaries, stats });
-        }
-
-        if (method === 'POST' && pathname === '/api/admin/vouchers') {
-          const user = await resolveSessionUser(request, env);
-          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
-          if (effectiveRole(env, user) !== 'admin') {
-            return jsonResponse({ error: 'Hanya Admin website yang dapat membuat voucher.' }, 403);
-          }
-          await ensureSchema(env);
-          const settings = await loadSiteSettings(env);
-          const body = await readJsonBody(request);
-
-          const pkgCheck = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
-          if (!pkgCheck.ok) return jsonResponse({ error: pkgCheck.error }, 400);
-
-          const usesCheck = sanitizeVoucherMaxUses(body.maxUses);
-          if (!usesCheck.ok) return jsonResponse({ error: usesCheck.error }, 400);
-
-          const expCheck = sanitizeVoucherExpiresAt(body.expiresAt, true);
-          if (!expCheck.ok) return jsonResponse({ error: expCheck.error }, 400);
-
-          const note = sanitizeVoucherNote(body.note);
-          const mode = body.mode === 'auto' ? 'auto' : 'manual';
-          const codesToCreate: string[] = [];
-
-          if (mode === 'manual') {
-            const codeCheck = validateVoucherCode(body.code);
-            if (!codeCheck.ok) return jsonResponse({ error: codeCheck.error }, 400);
-            const dup = await runD1<{ id: string }>(
-              env,
-              'SELECT id FROM vouchers WHERE code = ? LIMIT 1',
-              [codeCheck.code]
-            );
-            if (dup[0]) {
-              return jsonResponse(
-                { error: `Kode voucher "${codeCheck.code}" sudah terdaftar. Gunakan kode lain.` },
-                409
-              );
-            }
-            codesToCreate.push(codeCheck.code);
-          } else {
-            const quantity = sanitizeVoucherBatchCount(body.quantity);
-            const prefix = sanitizeVoucherPrefix(body.prefix);
-            const seen = new Set<string>();
-            for (let i = 0; i < quantity; i++) {
-              let candidate = '';
-              for (let attempt = 0; attempt < 10; attempt++) {
-                const generated = generateVoucherCode(prefix);
-                if (seen.has(generated)) continue;
-                const dup = await runD1<{ id: string }>(
-                  env,
-                  'SELECT id FROM vouchers WHERE code = ? LIMIT 1',
-                  [generated]
-                );
-                if (!dup[0]) {
-                  candidate = generated;
-                  break;
-                }
-              }
-              if (!candidate) {
-                return jsonResponse(
-                  { error: 'Gagal menghasilkan kode voucher unik. Coba lagi.' },
-                  500
-                );
-              }
-              seen.add(candidate);
-              codesToCreate.push(candidate);
-            }
-          }
-
-          const now = new Date().toISOString();
-          const created: StoredVoucherRecord[] = [];
-          for (const code of codesToCreate) {
-            const id = `vch_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-            await runD1(
-              env,
-              `INSERT INTO vouchers (id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?)`,
-              [
-                id,
-                code,
-                JSON.stringify(pkgCheck.packageIds),
-                usesCheck.maxUses,
-                expCheck.expiresAt,
-                note,
-                user.email,
-                now,
-                now,
-              ]
-            );
-            created.push({
-              id,
-              code,
-              applicablePackageIds: [...pkgCheck.packageIds],
-              maxUses: usesCheck.maxUses,
-              usedCount: 0,
-              expiresAt: expCheck.expiresAt,
-              active: true,
-              note,
-              createdBy: user.email,
-              createdAt: now,
-              updatedAt: now,
-            });
-          }
-
-          const summaries = created.map((v) => toVoucherSummary(v, settings.premiumPackages, []));
-          return jsonResponse({ vouchers: summaries, createdCount: summaries.length }, 201);
-        }
-
-        if (method === 'PATCH' && pathname.startsWith('/api/admin/vouchers/')) {
-          const user = await resolveSessionUser(request, env);
-          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
-          if (effectiveRole(env, user) !== 'admin') {
-            return jsonResponse({ error: 'Hanya Admin website yang dapat mengubah voucher.' }, 403);
-          }
-          const voucherId = decodeURIComponent(pathname.slice('/api/admin/vouchers/'.length));
-          if (!voucherId) return jsonResponse({ error: 'ID voucher tidak valid.' }, 400);
-
-          await ensureSchema(env);
-          const rows = await runD1<WorkerD1VoucherRow>(
-            env,
-            `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
-             FROM vouchers WHERE id = ? LIMIT 1`,
-            [voucherId]
-          );
-          if (!rows[0]) return jsonResponse({ error: 'Voucher tidak ditemukan.' }, 404);
-          const existing = mapWorkerVoucher(rows[0]);
-          const settings = await loadSiteSettings(env);
-          const body = await readJsonBody(request);
-
-          let nextPkgIds = existing.applicablePackageIds;
-          if (body.applicablePackageIds !== undefined) {
-            const pkgCheck = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
-            if (!pkgCheck.ok) return jsonResponse({ error: pkgCheck.error }, 400);
-            nextPkgIds = pkgCheck.packageIds;
-          }
-
-          let nextMaxUses = existing.maxUses;
-          if (body.maxUses !== undefined) {
-            const usesCheck = sanitizeVoucherMaxUses(body.maxUses);
-            if (!usesCheck.ok) return jsonResponse({ error: usesCheck.error }, 400);
-            if (usesCheck.maxUses < existing.usedCount) {
-              return jsonResponse(
-                {
-                  error: `Kuota maksimal tidak boleh lebih kecil dari jumlah yang sudah dipakai (${existing.usedCount} user).`,
-                },
-                400
-              );
-            }
-            nextMaxUses = usesCheck.maxUses;
-          }
-
-          let nextExpiresAt = existing.expiresAt;
-          if (body.expiresAt !== undefined) {
-            const expCheck = sanitizeVoucherExpiresAt(body.expiresAt, false);
-            if (!expCheck.ok) return jsonResponse({ error: expCheck.error }, 400);
-            nextExpiresAt = expCheck.expiresAt;
-          }
-
-          const nextActive = typeof body.active === 'boolean' ? body.active : existing.active;
-          const nextNote = body.note !== undefined ? sanitizeVoucherNote(body.note) : existing.note;
-          const now = new Date().toISOString();
-
-          await runD1(
-            env,
-            `UPDATE vouchers
-             SET applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
-             WHERE id = ?`,
-            [
-              JSON.stringify(nextPkgIds),
-              nextMaxUses,
-              nextExpiresAt,
-              nextActive ? 1 : 0,
-              nextNote,
-              now,
-              voucherId,
-            ]
-          );
-
-          const updated: StoredVoucherRecord = {
-            ...existing,
-            applicablePackageIds: nextPkgIds,
-            maxUses: nextMaxUses,
-            expiresAt: nextExpiresAt,
-            active: nextActive,
-            note: nextNote,
-            updatedAt: now,
-          };
-          return jsonResponse({ voucher: toVoucherSummary(updated, settings.premiumPackages) });
-        }
-
-        if (method === 'DELETE' && pathname.startsWith('/api/admin/vouchers/')) {
-          const user = await resolveSessionUser(request, env);
-          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
-          if (effectiveRole(env, user) !== 'admin') {
-            return jsonResponse({ error: 'Hanya Admin website yang dapat menghapus voucher.' }, 403);
-          }
-          const voucherId = decodeURIComponent(pathname.slice('/api/admin/vouchers/'.length));
-          if (!voucherId) return jsonResponse({ error: 'ID voucher tidak valid.' }, 400);
-
-          await ensureSchema(env);
-          const rows = await runD1<{ id: string }>(
-            env,
-            'SELECT id FROM vouchers WHERE id = ? LIMIT 1',
-            [voucherId]
-          );
-          if (!rows[0]) return jsonResponse({ error: 'Voucher tidak ditemukan.' }, 404);
-          await runD1(env, 'DELETE FROM voucher_redemptions WHERE voucher_id = ?', [voucherId]);
-          await runD1(env, 'DELETE FROM vouchers WHERE id = ?', [voucherId]);
-          return jsonResponse({ ok: true });
-        }
-
-        if (method === 'POST' && pathname === '/api/vouchers/preview') {
-          const user = await resolveSessionUser(request, env);
-          if (!user) {
-            return jsonResponse({ error: 'Masuk akun terlebih dahulu untuk memeriksa voucher.' }, 401);
-          }
-          if (!checkWorkerVoucherRateLimit(user.id)) {
-            return jsonResponse(
-              { error: 'Terlalu banyak percobaan cek voucher. Coba lagi beberapa menit lagi.' },
-              429
-            );
-          }
-          const body = await readJsonBody(request);
-          const code = normalizeVoucherCode(body.code);
-          if (!code || code.length < 4 || code.length > 32) {
-            return jsonResponse({ error: 'Masukkan kode voucher yang valid.' }, 400);
-          }
-
-          await ensureSchema(env);
-          const rows = await runD1<WorkerD1VoucherRow>(
-            env,
-            `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
-             FROM vouchers WHERE code = ? LIMIT 1`,
-            [code]
-          );
-          const voucher = rows[0] ? mapWorkerVoucher(rows[0]) : null;
-          const settings = await loadSiteSettings(env);
-          const redeemedRows = voucher
-            ? await runD1<{ id: string }>(
-                env,
-                'SELECT id FROM voucher_redemptions WHERE voucher_id = ? AND user_id = ? LIMIT 1',
-                [voucher.id, user.id]
-              )
-            : [];
-
-          const evaluated = evaluateVoucherForRedemption({
-            voucher,
-            allPackages: settings.premiumPackages,
-            requestedPackageId: typeof body.packageId === 'string' ? body.packageId : null,
-            alreadyRedeemedByUser: Boolean(redeemedRows[0]),
-            requirePackageWhenMultiple: false,
-          });
-          if (!evaluated.ok) {
-            return jsonResponse({ error: evaluated.error }, evaluated.statusCode);
-          }
-
-          return jsonResponse({
-            preview: buildVoucherPreview(
-              evaluated.voucher,
-              evaluated.eligiblePackages,
-              evaluated.selectedPackage
-            ),
-          });
-        }
-
-        if (method === 'POST' && pathname === '/api/vouchers/redeem') {
-          const user = await resolveSessionUser(request, env);
-          if (!user) {
-            return jsonResponse({ error: 'Masuk akun terlebih dahulu untuk menukarkan voucher.' }, 401);
-          }
-          if (!checkWorkerVoucherRateLimit(user.id)) {
-            return jsonResponse(
-              { error: 'Terlalu banyak percobaan penukaran voucher. Coba lagi beberapa menit lagi.' },
-              429
-            );
-          }
-          const body = await readJsonBody(request);
-          const code = normalizeVoucherCode(body.code);
-          if (!code || code.length < 4 || code.length > 32) {
-            return jsonResponse({ error: 'Masukkan kode voucher yang valid.' }, 400);
-          }
-
-          await ensureSchema(env);
-          const rows = await runD1<WorkerD1VoucherRow>(
-            env,
-            `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
-             FROM vouchers WHERE code = ? LIMIT 1`,
-            [code]
-          );
-          const voucher = rows[0] ? mapWorkerVoucher(rows[0]) : null;
-          const settings = await loadSiteSettings(env);
-          const redeemedRows = voucher
-            ? await runD1<{ id: string }>(
-                env,
-                'SELECT id FROM voucher_redemptions WHERE voucher_id = ? AND user_id = ? LIMIT 1',
-                [voucher.id, user.id]
-              )
-            : [];
-
-          const evaluated = evaluateVoucherForRedemption({
-            voucher,
-            allPackages: settings.premiumPackages,
-            requestedPackageId: typeof body.packageId === 'string' ? body.packageId : null,
-            alreadyRedeemedByUser: Boolean(redeemedRows[0]),
-            requirePackageWhenMultiple: true,
-          });
-          if (!evaluated.ok || !evaluated.selectedPackage) {
-            return jsonResponse(
-              {
-                error: evaluated.ok
-                  ? 'Pilih paket tujuan terlebih dahulu untuk menukarkan voucher ini.'
-                  : evaluated.error,
-              },
-              evaluated.ok ? 400 : evaluated.statusCode
-            );
-          }
-
-          const chosenPkg = evaluated.selectedPackage;
-          const now = new Date().toISOString();
-          const redemptionId = `vr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
-
-          try {
-            await runD1(
-              env,
-              `INSERT INTO voucher_redemptions (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              [
-                redemptionId,
-                evaluated.voucher.id,
-                user.id,
-                user.email,
-                user.name,
-                chosenPkg.id,
-                chosenPkg.name,
-                chosenPkg.durationValue,
-                chosenPkg.durationUnit,
-                now,
-              ]
-            );
-          } catch {
-            return jsonResponse(
-              { error: 'Akun Anda sudah pernah menukarkan voucher ini.' },
-              409
-            );
-          }
-
-          const updatedVoucherRows = await runD1<{ id: string }>(
-            env,
-            `UPDATE vouchers
-             SET used_count = used_count + 1, updated_at = ?
-             WHERE id = ? AND active = 1 AND used_count < max_uses AND expires_at > ?
-             RETURNING id`,
-            [now, evaluated.voucher.id, now]
-          );
-
-          if (!updatedVoucherRows[0]) {
-            await runD1(env, 'DELETE FROM voucher_redemptions WHERE id = ?', [redemptionId]).catch(
-              () => undefined
-            );
-            return jsonResponse(
-              { error: 'Voucher sudah hangus, dinonaktifkan, atau kuota penggunanya telah habis.' },
-              400
-            );
-          }
-
-          const isExistingLifetime = user.planTier === 'premium' && !user.premiumExpiresAt;
-          let nextExpiresAt: string | null = null;
-          if (!isExistingLifetime) {
-            const extendFrom = user.planTier === 'premium' ? user.premiumExpiresAt : null;
-            nextExpiresAt = calculatePremiumExpirationIso({
-              durationValue: chosenPkg.durationValue,
-              durationUnit: chosenPkg.durationUnit,
-              lifetime: false,
-              extendFrom,
-            });
-          }
-
-          await runD1(
-            env,
-            'UPDATE users SET plan_tier = ?, premium_expires_at = ?, updated_at = ? WHERE id = ?',
-            ['premium', nextExpiresAt, now, user.id]
-          );
-
-          const updatedUser = await findUserById(env, user.id);
-          if (!updatedUser) {
-            return jsonResponse({ error: 'Akun pengguna tidak ditemukan.' }, 404);
-          }
-
-          const durationText = formatDurationLabel(chosenPkg.durationValue, chosenPkg.durationUnit);
-          await createNotification(env, updatedUser.id, {
-            title: 'Voucher Berhasil Ditukarkan',
-            message: `Voucher ${evaluated.voucher.code} aktif! Paket ${chosenPkg.name} (${durationText}) ditambahkan ke akun Anda.`,
-            tone: 'success',
-            category: 'account',
-          });
-
-          return jsonResponse({
-            user: toPublicUser(env, updatedUser),
-            redemption: {
-              id: redemptionId,
-              voucherId: evaluated.voucher.id,
-              userId: user.id,
-              userEmail: user.email,
-              userName: user.name,
-              packageId: chosenPkg.id,
-              packageName: chosenPkg.name,
-              durationValue: chosenPkg.durationValue,
-              durationUnit: chosenPkg.durationUnit,
-              redeemedAt: now,
-            },
-            message: `Voucher ${evaluated.voucher.code} berhasil ditukarkan untuk ${chosenPkg.name} (${durationText}).`,
-          });
-        }
-
         if (
           method === 'POST' &&
           pathname.startsWith('/api/admin/users/') &&
@@ -4378,6 +3910,487 @@ export default {
             code,
             expiresAt,
             email: target.email,
+          });
+        }
+
+        // Admin & User Vouchers
+        if (method === 'GET' && pathname === '/api/admin/vouchers') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengelola voucher.' }, 403);
+          }
+          await ensureSchema(env);
+          const [settings, vRows, rRows] = await Promise.all([
+            loadSiteSettings(env),
+            runD1<WorkerD1VoucherRow>(
+              env,
+              `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+               FROM vouchers
+               ORDER BY created_at DESC
+               LIMIT 500`
+            ),
+            runD1<WorkerD1VoucherRedemptionRow>(
+              env,
+              `SELECT id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at
+               FROM voucher_redemptions
+               ORDER BY redeemed_at DESC
+               LIMIT 2000`
+            ),
+          ]);
+          const redemptionsByVoucherId = new Map<string, VoucherRedemptionRecord[]>();
+          for (const r of rRows.map(mapWorkerVoucherRedemption)) {
+            const list = redemptionsByVoucherId.get(r.voucherId) ?? [];
+            list.push(r);
+            redemptionsByVoucherId.set(r.voucherId, list);
+          }
+          const nowMs = Date.now();
+          const items = vRows
+            .map(mapWorkerVoucher)
+            .map((v) =>
+              toVoucherSummary(
+                v,
+                settings.premiumPackages,
+                redemptionsByVoucherId.get(v.id) ?? [],
+                nowMs
+              )
+            );
+          const stats = {
+            total: items.length,
+            active: items.filter((v) => v.status === 'active').length,
+            expired: items.filter((v) => v.status === 'expired').length,
+            exhausted: items.filter((v) => v.status === 'exhausted').length,
+            disabled: items.filter((v) => v.status === 'disabled').length,
+            totalRedemptions: items.reduce((sum, v) => sum + v.usedCount, 0),
+          };
+          return jsonResponse({ vouchers: items, stats });
+        }
+
+        if (method === 'POST' && pathname === '/api/admin/vouchers') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat membuat voucher.' }, 403);
+          }
+          const body = (await request.json().catch(() => ({}))) as {
+            mode?: unknown;
+            code?: unknown;
+            prefix?: unknown;
+            quantity?: unknown;
+            applicablePackageIds?: unknown;
+            maxUses?: unknown;
+            expiresAt?: unknown;
+            note?: unknown;
+          };
+          await ensureSchema(env);
+          const settings = await loadSiteSettings(env);
+          const pkgRes = sanitizeVoucherPackageIds(body.applicablePackageIds, settings.premiumPackages);
+          if (!pkgRes.ok) return jsonResponse({ error: pkgRes.error }, 400);
+          const usesRes = sanitizeVoucherMaxUses(body.maxUses);
+          if (!usesRes.ok) return jsonResponse({ error: usesRes.error }, 400);
+          const expRes = sanitizeVoucherExpiresAt(body.expiresAt, true);
+          if (!expRes.ok) return jsonResponse({ error: expRes.error }, 400);
+          const note = sanitizeVoucherNote(body.note);
+          const mode = body.mode === 'manual' ? 'manual' : 'auto';
+          const codesToCreate: string[] = [];
+
+          if (mode === 'manual') {
+            const codeCheck = validateVoucherCode(body.code);
+            if (!codeCheck.ok) return jsonResponse({ error: codeCheck.error }, 400);
+            const dup = await runD1<{ id: string }>(
+              env,
+              'SELECT id FROM vouchers WHERE UPPER(code) = ? LIMIT 1',
+              [codeCheck.code]
+            );
+            if (dup[0]) {
+              return jsonResponse(
+                { error: `Kode voucher "${codeCheck.code}" sudah terdaftar.` },
+                409
+              );
+            }
+            codesToCreate.push(codeCheck.code);
+          } else {
+            const qty = sanitizeVoucherBatchCount(body.quantity);
+            const existingRows = await runD1<{ code: string }>(env, 'SELECT code FROM vouchers');
+            const usedSet = new Set(existingRows.map((r) => r.code.toUpperCase()));
+            for (let i = 0; i < qty; i++) {
+              let candidate = '';
+              for (let attempt = 0; attempt < 25; attempt++) {
+                const gen = generateVoucherCode(body.prefix);
+                if (!usedSet.has(gen)) {
+                  candidate = gen;
+                  usedSet.add(gen);
+                  break;
+                }
+              }
+              if (!candidate) {
+                return jsonResponse(
+                  { error: 'Gagal menghasilkan kode voucher unik. Coba lagi.' },
+                  500
+                );
+              }
+              codesToCreate.push(candidate);
+            }
+          }
+
+          const now = new Date().toISOString();
+          const created: StoredVoucherRecord[] = [];
+          for (const code of codesToCreate) {
+            const rec: StoredVoucherRecord = {
+              id: `vch_${crypto.randomUUID()}`,
+              code,
+              applicablePackageIds: [...pkgRes.packageIds],
+              maxUses: usesRes.maxUses,
+              usedCount: 0,
+              expiresAt: expRes.expiresAt,
+              active: true,
+              note,
+              createdBy: user.email,
+              createdAt: now,
+              updatedAt: now,
+            };
+            await runD1(
+              env,
+              `INSERT INTO vouchers (id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 0, ?, 1, ?, ?, ?, ?)`,
+              [
+                rec.id,
+                rec.code,
+                JSON.stringify(rec.applicablePackageIds),
+                rec.maxUses,
+                rec.expiresAt,
+                rec.note,
+                rec.createdBy,
+                rec.createdAt,
+                rec.updatedAt,
+              ]
+            );
+            created.push(rec);
+          }
+
+          const summaries = created.map((v) => toVoucherSummary(v, settings.premiumPackages, []));
+          return jsonResponse({ vouchers: summaries, createdCount: summaries.length }, 201);
+        }
+
+        if (method === 'PATCH' && pathname.startsWith('/api/admin/vouchers/')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat mengubah voucher.' }, 403);
+          }
+          const id = decodeURIComponent(pathname.slice('/api/admin/vouchers/'.length));
+          await ensureSchema(env);
+          const rows = await runD1<WorkerD1VoucherRow>(
+            env,
+            `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+             FROM vouchers WHERE id = ? LIMIT 1`,
+            [id]
+          );
+          if (!rows[0]) return jsonResponse({ error: 'Voucher tidak ditemukan.' }, 404);
+          const existing = mapWorkerVoucher(rows[0]);
+
+          const body = (await request.json().catch(() => ({}))) as {
+            applicablePackageIds?: unknown;
+            maxUses?: unknown;
+            expiresAt?: unknown;
+            active?: unknown;
+            note?: unknown;
+          };
+          const settings = await loadSiteSettings(env);
+          let nextPackageIds = existing.applicablePackageIds;
+          let nextMaxUses = existing.maxUses;
+          let nextExpiresAt = existing.expiresAt;
+          let nextActive = existing.active;
+          let nextNote = existing.note;
+
+          if (body.applicablePackageIds !== undefined) {
+            const pkgRes = sanitizeVoucherPackageIds(
+              body.applicablePackageIds,
+              settings.premiumPackages
+            );
+            if (!pkgRes.ok) return jsonResponse({ error: pkgRes.error }, 400);
+            nextPackageIds = pkgRes.packageIds;
+          }
+          if (body.maxUses !== undefined) {
+            const usesRes = sanitizeVoucherMaxUses(body.maxUses);
+            if (!usesRes.ok) return jsonResponse({ error: usesRes.error }, 400);
+            if (usesRes.maxUses < existing.usedCount) {
+              return jsonResponse(
+                {
+                  error: `Kuota maksimal tidak boleh lebih kecil dari jumlah pengguna yang sudah menukar (${existing.usedCount}).`,
+                },
+                400
+              );
+            }
+            nextMaxUses = usesRes.maxUses;
+          }
+          if (body.expiresAt !== undefined) {
+            const expRes = sanitizeVoucherExpiresAt(body.expiresAt, false);
+            if (!expRes.ok) return jsonResponse({ error: expRes.error }, 400);
+            nextExpiresAt = expRes.expiresAt;
+          }
+          if (typeof body.active === 'boolean') {
+            nextActive = body.active;
+          }
+          if (body.note !== undefined) {
+            nextNote = sanitizeVoucherNote(body.note);
+          }
+
+          const now = new Date().toISOString();
+          await runD1(
+            env,
+            `UPDATE vouchers
+             SET applicable_package_ids = ?, max_uses = ?, expires_at = ?, active = ?, note = ?, updated_at = ?
+             WHERE id = ?`,
+            [
+              JSON.stringify(nextPackageIds),
+              nextMaxUses,
+              nextExpiresAt,
+              nextActive ? 1 : 0,
+              nextNote,
+              now,
+              existing.id,
+            ]
+          );
+          const updated: StoredVoucherRecord = {
+            ...existing,
+            applicablePackageIds: nextPackageIds,
+            maxUses: nextMaxUses,
+            expiresAt: nextExpiresAt,
+            active: nextActive,
+            note: nextNote,
+            updatedAt: now,
+          };
+          return jsonResponse({ voucher: toVoucherSummary(updated, settings.premiumPackages) });
+        }
+
+        if (method === 'DELETE' && pathname.startsWith('/api/admin/vouchers/')) {
+          const user = await resolveSessionUser(request, env);
+          if (!user) return jsonResponse({ error: 'Silakan masuk terlebih dahulu.' }, 401);
+          if (effectiveRole(env, user) !== 'admin') {
+            return jsonResponse({ error: 'Hanya Admin website yang dapat menghapus voucher.' }, 403);
+          }
+          const id = decodeURIComponent(pathname.slice('/api/admin/vouchers/'.length));
+          await ensureSchema(env);
+          const rows = await runD1<{ id: string }>(
+            env,
+            'SELECT id FROM vouchers WHERE id = ? LIMIT 1',
+            [id]
+          );
+          if (!rows[0]) return jsonResponse({ error: 'Voucher tidak ditemukan.' }, 404);
+          await runD1(env, 'DELETE FROM voucher_redemptions WHERE voucher_id = ?', [id]);
+          await runD1(env, 'DELETE FROM vouchers WHERE id = ?', [id]);
+          return jsonResponse({ ok: true });
+        }
+
+        if (method === 'POST' && pathname === '/api/vouchers/preview') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk akun terlebih dahulu untuk memeriksa voucher.' },
+              401
+            );
+          }
+          if (!checkWorkerVoucherRateLimit(`voucher_${user.id}`)) {
+            return jsonResponse(
+              { error: 'Terlalu banyak percobaan voucher. Coba lagi dalam beberapa menit.' },
+              429
+            );
+          }
+          const body = (await request.json().catch(() => ({}))) as {
+            code?: unknown;
+            packageId?: unknown;
+          };
+          const code = normalizeVoucherCode(body.code);
+          if (!code) return jsonResponse({ error: 'Masukkan kode voucher terlebih dahulu.' }, 400);
+
+          await ensureSchema(env);
+          const [settings, vRows] = await Promise.all([
+            loadSiteSettings(env),
+            runD1<WorkerD1VoucherRow>(
+              env,
+              `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+               FROM vouchers WHERE UPPER(code) = ? LIMIT 1`,
+              [code]
+            ),
+          ]);
+          const voucher = vRows[0] ? mapWorkerVoucher(vRows[0]) : null;
+          let alreadyRedeemed = false;
+          if (voucher) {
+            const redRows = await runD1<{ id: string }>(
+              env,
+              'SELECT id FROM voucher_redemptions WHERE voucher_id = ? AND user_id = ? LIMIT 1',
+              [voucher.id, user.id]
+            );
+            alreadyRedeemed = Boolean(redRows[0]);
+          }
+
+          const evalRes = evaluateVoucherForRedemption({
+            voucher,
+            allPackages: settings.premiumPackages,
+            requestedPackageId: typeof body.packageId === 'string' ? body.packageId : null,
+            alreadyRedeemedByUser: alreadyRedeemed,
+            requirePackageWhenMultiple: false,
+          });
+          if (!evalRes.ok) {
+            return jsonResponse({ error: evalRes.error }, evalRes.statusCode);
+          }
+          return jsonResponse({
+            preview: buildVoucherPreview(
+              evalRes.voucher,
+              evalRes.eligiblePackages,
+              evalRes.selectedPackage
+            ),
+          });
+        }
+
+        if (method === 'POST' && pathname === '/api/vouchers/redeem') {
+          const user = await resolveSessionUser(request, env);
+          if (!user) {
+            return jsonResponse(
+              { error: 'Silakan masuk akun terlebih dahulu untuk menukarkan voucher.' },
+              401
+            );
+          }
+          if (!checkWorkerVoucherRateLimit(`voucher_${user.id}`)) {
+            return jsonResponse(
+              { error: 'Terlalu banyak percobaan voucher. Coba lagi dalam beberapa menit.' },
+              429
+            );
+          }
+          const body = (await request.json().catch(() => ({}))) as {
+            code?: unknown;
+            packageId?: unknown;
+          };
+          const code = normalizeVoucherCode(body.code);
+          if (!code) return jsonResponse({ error: 'Masukkan kode voucher terlebih dahulu.' }, 400);
+
+          await ensureSchema(env);
+          const [settings, vRows] = await Promise.all([
+            loadSiteSettings(env),
+            runD1<WorkerD1VoucherRow>(
+              env,
+              `SELECT id, code, applicable_package_ids, max_uses, used_count, expires_at, active, note, created_by, created_at, updated_at
+               FROM vouchers WHERE UPPER(code) = ? LIMIT 1`,
+              [code]
+            ),
+          ]);
+          const voucher = vRows[0] ? mapWorkerVoucher(vRows[0]) : null;
+          let alreadyRedeemed = false;
+          if (voucher) {
+            const redRows = await runD1<{ id: string }>(
+              env,
+              'SELECT id FROM voucher_redemptions WHERE voucher_id = ? AND user_id = ? LIMIT 1',
+              [voucher.id, user.id]
+            );
+            alreadyRedeemed = Boolean(redRows[0]);
+          }
+
+          const evalRes = evaluateVoucherForRedemption({
+            voucher,
+            allPackages: settings.premiumPackages,
+            requestedPackageId: typeof body.packageId === 'string' ? body.packageId : null,
+            alreadyRedeemedByUser: alreadyRedeemed,
+            requirePackageWhenMultiple: true,
+          });
+          if (!evalRes.ok || !evalRes.selectedPackage) {
+            return jsonResponse(
+              {
+                error: evalRes.ok
+                  ? 'Pilih paket tujuan terlebih dahulu untuk menukarkan voucher ini.'
+                  : evalRes.error,
+              },
+              evalRes.ok ? 400 : evalRes.statusCode
+            );
+          }
+
+          const selectedPkg = evalRes.selectedPackage;
+          const now = new Date().toISOString();
+          const redemptionId = `vrd_${crypto.randomUUID()}`;
+
+          try {
+            await runD1(
+              env,
+              `INSERT INTO voucher_redemptions
+                (id, voucher_id, user_id, user_email, user_name, package_id, package_name, duration_value, duration_unit, redeemed_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                redemptionId,
+                evalRes.voucher.id,
+                user.id,
+                user.email,
+                user.name,
+                selectedPkg.id,
+                selectedPkg.name,
+                selectedPkg.durationValue,
+                selectedPkg.durationUnit,
+                now,
+              ]
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.toLowerCase() : '';
+            if (msg.includes('unique') || msg.includes('constraint')) {
+              return jsonResponse(
+                { error: 'Akun Anda sudah pernah menukarkan voucher ini.' },
+                409
+              );
+            }
+            throw err;
+          }
+
+          const claimedRows = await runD1<{ id: string }>(
+            env,
+            `UPDATE vouchers
+             SET used_count = used_count + 1, updated_at = ?
+             WHERE id = ? AND active = 1 AND used_count < max_uses AND expires_at > ?
+             RETURNING id`,
+            [now, evalRes.voucher.id, now]
+          );
+          if (!claimedRows[0]) {
+            await runD1(env, 'DELETE FROM voucher_redemptions WHERE id = ?', [redemptionId]).catch(
+              () => undefined
+            );
+            return jsonResponse(
+              {
+                error:
+                  'Voucher tidak lagi aktif, kuota sudah habis, atau masa berlaku telah hangus.',
+              },
+              400
+            );
+          }
+
+          const isAlreadyLifetime = user.planTier === 'premium' && user.premiumExpiresAt === null;
+          const nextExpiresAt = isAlreadyLifetime
+            ? null
+            : calculatePremiumExpirationIso({
+                durationValue: selectedPkg.durationValue,
+                durationUnit: selectedPkg.durationUnit,
+                lifetime: false,
+                extendFrom: user.planTier === 'premium' ? user.premiumExpiresAt : null,
+              });
+
+          await runD1(
+            env,
+            'UPDATE users SET plan_tier = ?, premium_expires_at = ?, updated_at = ? WHERE id = ?',
+            ['premium', nextExpiresAt, now, user.id]
+          );
+          const updatedUser = await findUserById(env, user.id);
+          const durationLabel = formatDurationLabel(
+            selectedPkg.durationValue,
+            selectedPkg.durationUnit
+          );
+
+          await createNotification(env, user.id, {
+            title: 'Voucher Berhasil Ditukarkan',
+            message: `Kode voucher ${evalRes.voucher.code} mengaktifkan ${selectedPkg.name} (${durationLabel}).`,
+            tone: 'success',
+            category: 'account',
+          });
+
+          return jsonResponse({
+            ok: true,
+            message: `Voucher ${evalRes.voucher.code} berhasil ditukarkan! ${selectedPkg.name} (${durationLabel}) aktif.`,
+            user: toPublicUser(env, updatedUser ?? user),
           });
         }
 

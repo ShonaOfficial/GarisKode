@@ -718,6 +718,13 @@ export function AdminView({
         </div>
       ) : (
         <div className="ui-panel rounded-3xl p-5 sm:p-7 space-y-7">
+          {activeTab === 'vouchers' && (
+            <AdminVoucherPanel
+              premiumPackages={settings.premiumPackages}
+              onNotify={onNotify}
+            />
+          )}
+
           {activeTab === 'plans' && (
             <div className="space-y-8">
               {/* Feature Access Matrix */}
@@ -1272,13 +1279,6 @@ export function AdminView({
                 </div>
               </div>
             </div>
-          )}
-
-          {activeTab === 'vouchers' && (
-            <AdminVoucherPanel
-              premiumPackages={settings.premiumPackages}
-              onNotify={onNotify}
-            />
           )}
 
           {activeTab === 'adsense' && (

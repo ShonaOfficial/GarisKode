@@ -37,6 +37,7 @@ interface TopBarProps {
   onMarkAllNotificationsRead: () => void;
   onClearNotifications: () => void;
   user: AuthUser | null;
+  isAuthLoading: boolean;
   canClaimAdmin: boolean;
   onOpenAccountModal: () => void;
   onOpenPricingModal: () => void;
@@ -100,6 +101,7 @@ export function TopBar({
   onMarkAllNotificationsRead,
   onClearNotifications,
   user,
+  isAuthLoading,
   canClaimAdmin,
   onOpenAccountModal,
   onOpenPricingModal,
@@ -164,8 +166,8 @@ export function TopBar({
         : 'Menu');
 
   return (
-    <header ref={headerRef} className="sticky top-0 z-40 ui-header w-full">
-      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 lg:gap-6 min-w-0">
+    <header ref={headerRef} className="sticky top-0 z-40 w-full ui-header">
+      <div className="w-full max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
         {/* Zone 1: Brand mark + single-line wordmark */}
         <button
           type="button"
@@ -288,11 +290,18 @@ export function TopBar({
                     <Crown className="w-4 h-4" aria-hidden="true" />
                   </span>
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                      {user?.isPremiumActive || user?.role === 'admin'
-                        ? 'Paket Premium Aktif'
-                        : 'Paket Free & Pro'}
-                    </div>
+                    {isAuthLoading ? (
+                      <div
+                        className="h-3.5 w-28 rounded bg-[var(--well-bg)] animate-pulse mb-1"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <div className="text-xs font-semibold text-[var(--text-primary)]">
+                        {user?.isPremiumActive || user?.role === 'admin'
+                          ? 'Paket Premium Aktif'
+                          : 'Paket Free & Pro'}
+                      </div>
+                    )}
                     <div className="text-[11px] text-[var(--text-muted)] truncate">
                       Bandingkan fitur &amp; kuota API
                     </div>
@@ -303,8 +312,40 @@ export function TopBar({
           </div>
         </nav>
 
-        {/* Zone 3: Theme (Desktop) + PWA (Desktop) + Notifications + Account + Mobile Menu */}
+        {/* Zone 3: Mobile Navigation Dropdown + Theme (Desktop) + Notifications + Panel User/Admin Dropdown */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Mobile Main Menu Dropdown Trigger (compact icon on <sm to prevent horizontal overflow) */}
+          <div className="md:hidden shrink-0">
+            <button
+              type="button"
+              onClick={() => toggleMenu('mobile-nav')}
+              aria-haspopup="menu"
+              aria-expanded={openDropdown === 'mobile-nav'}
+              aria-label={`Buka menu navigasi (${activeMobileLabel})`}
+              title={activeMobileLabel}
+              className={`btn btn-sm h-9 w-9 sm:h-10 sm:w-auto min-h-0 p-0 sm:px-3 text-xs rounded-xl ui-btn whitespace-nowrap ${
+                openDropdown === 'mobile-nav'
+                  ? 'ui-btn-primary'
+                  : 'ui-btn-secondary'
+              }`}
+            >
+              {openDropdown === 'mobile-nav' ? (
+                <X className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Menu className="w-4 h-4 shrink-0 text-[var(--accent-readable)]" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline max-w-[96px] truncate font-semibold">
+                {activeMobileLabel}
+              </span>
+              <ChevronDown
+                className={`hidden sm:inline w-3.5 h-3.5 transition-transform duration-200 shrink-0 ${
+                  openDropdown === 'mobile-nav' ? 'rotate-180' : ''
+                }`}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+
           {/* Desktop Theme Switcher Dropdown */}
           <div className="relative hidden md:block shrink-0">
             <button
@@ -384,7 +425,6 @@ export function TopBar({
             )}
           </div>
 
-          {/* Desktop PWA Install Button (mobile uses the entry inside Mobile Menu) */}
           <div className="hidden md:flex shrink-0">
             <PWAInstallButton />
           </div>
@@ -392,6 +432,7 @@ export function TopBar({
           <NotificationsMenu
             notifications={notifications}
             unreadCount={unreadNotifications}
+            isAuthLoading={isAuthLoading}
             onMarkAsRead={onMarkNotificationRead}
             onMarkAllRead={onMarkAllNotificationsRead}
             onClearAll={onClearNotifications}
@@ -399,59 +440,81 @@ export function TopBar({
 
           {/* Panel User & Panel Admin Dropdown (Desktop & Mobile) */}
           <div className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => toggleMenu('panel')}
-              aria-haspopup="menu"
-              aria-expanded={openDropdown === 'panel'}
-              aria-label={user ? `Menu Panel ${user.name}` : 'Panel User & Masuk'}
-              className={`relative h-9 w-9 sm:w-auto sm:h-10 rounded-xl ui-btn flex items-center justify-center gap-1.5 p-0 sm:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
-                isPanelActive || openDropdown === 'panel'
-                  ? 'ui-btn-secondary border-[var(--accent)]/55'
-                  : 'ui-btn-secondary'
-              }`}
-            >
-              {user ? (
-                <>
-                  {user.avatarUrl ? (
-                    <img
-                      src={user.avatarUrl}
-                      alt={user.name}
-                      referrerPolicy="no-referrer"
-                      className="w-6 h-6 rounded-lg object-cover shrink-0"
-                    />
-                  ) : (
-                    <span className="w-6 h-6 rounded-lg ui-btn-primary text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0">
-                      {userInitials || 'U'}
+            {isAuthLoading ? (
+              <div
+                role="status"
+                aria-busy="true"
+                aria-label="Memeriksa sesi akun"
+                className="h-9 w-9 sm:w-auto sm:h-10 rounded-xl ui-btn ui-btn-secondary flex items-center justify-center gap-1.5 p-0 sm:px-2.5 pointer-events-none select-none"
+              >
+                <span
+                  aria-hidden="true"
+                  className="w-6 h-6 rounded-lg bg-[var(--well-bg)] animate-pulse shrink-0"
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:inline-block h-3.5 w-16 rounded-md bg-[var(--well-bg)] animate-pulse"
+                />
+                <span
+                  aria-hidden="true"
+                  className="hidden sm:inline-block w-3.5 h-3.5 rounded bg-[var(--well-bg)] animate-pulse shrink-0"
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => toggleMenu('panel')}
+                aria-haspopup="menu"
+                aria-expanded={openDropdown === 'panel'}
+                aria-label={user ? `Menu Panel ${user.name}` : 'Panel User & Masuk'}
+                className={`relative h-9 w-9 sm:w-auto sm:h-10 rounded-xl ui-btn flex items-center justify-center gap-1.5 p-0 sm:px-2.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                  isPanelActive || openDropdown === 'panel'
+                    ? 'ui-btn-secondary border-[var(--accent)]/55'
+                    : 'ui-btn-secondary'
+                }`}
+              >
+                {user ? (
+                  <>
+                    {user.avatarUrl ? (
+                      <img
+                        src={user.avatarUrl}
+                        alt={user.name}
+                        referrerPolicy="no-referrer"
+                        className="w-6 h-6 rounded-lg object-cover shrink-0"
+                      />
+                    ) : (
+                      <span className="w-6 h-6 rounded-lg ui-btn-primary text-[11px] font-bold text-white inline-flex items-center justify-center shrink-0">
+                        {userInitials || 'U'}
+                      </span>
+                    )}
+                    <span className="hidden sm:inline text-xs font-semibold text-[var(--text-primary)] max-w-[92px] truncate">
+                      {user.role === 'admin' ? 'Panel Admin' : user.name.split(' ')[0]}
                     </span>
-                  )}
-                  <span className="hidden sm:inline text-xs font-semibold text-[var(--text-primary)] max-w-[92px] truncate">
-                    {user.role === 'admin' ? 'Panel Admin' : user.name.split(' ')[0]}
-                  </span>
-                  <ChevronDown
-                    className={`hidden sm:block w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
-                      openDropdown === 'panel' ? 'rotate-180' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
-                </>
-              ) : (
-                <>
-                  <User className="w-4 h-4 text-[var(--text-primary)] shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline text-xs font-semibold text-[var(--text-primary)]">
-                    Panel User
-                  </span>
-                  <ChevronDown
-                    className={`hidden sm:block w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
-                      openDropdown === 'panel' ? 'rotate-180' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
-                </>
-              )}
-            </button>
+                    <ChevronDown
+                      className={`hidden sm:inline w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                        openDropdown === 'panel' ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </>
+                ) : (
+                  <>
+                    <User className="w-4 h-4 text-[var(--text-primary)] shrink-0" aria-hidden="true" />
+                    <span className="hidden sm:inline text-xs font-semibold text-[var(--text-primary)]">
+                      Panel User
+                    </span>
+                    <ChevronDown
+                      className={`hidden sm:inline w-3.5 h-3.5 text-[var(--text-muted)] transition-transform duration-200 shrink-0 ${
+                        openDropdown === 'panel' ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </>
+                )}
+              </button>
+            )}
 
-            {openDropdown === 'panel' && (
+            {openDropdown === 'panel' && !isAuthLoading && (
               <div
                 role="menu"
                 aria-label="Panel User dan Admin"
@@ -641,37 +704,6 @@ export function TopBar({
               </div>
             )}
           </div>
-
-          {/* Compact Mobile Navigation Menu Button (zero horizontal overflow on small phones) */}
-          <div className="md:hidden shrink-0">
-            <button
-              type="button"
-              onClick={() => toggleMenu('mobile-nav')}
-              aria-haspopup="menu"
-              aria-expanded={openDropdown === 'mobile-nav'}
-              aria-label={`Buka menu navigasi (${activeMobileLabel})`}
-              className={`h-9 w-9 sm:w-auto sm:h-10 sm:px-3 text-xs rounded-xl ui-btn inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
-                openDropdown === 'mobile-nav'
-                  ? 'ui-btn-primary'
-                  : 'ui-btn-secondary'
-              }`}
-            >
-              {openDropdown === 'mobile-nav' ? (
-                <X className="w-4 h-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <Menu className="w-4 h-4 shrink-0 text-[var(--accent-readable)]" aria-hidden="true" />
-              )}
-              <span className="hidden sm:inline max-w-[88px] truncate font-semibold">
-                {activeMobileLabel}
-              </span>
-              <ChevronDown
-                className={`hidden sm:block w-3.5 h-3.5 transition-transform duration-200 shrink-0 ${
-                  openDropdown === 'mobile-nav' ? 'rotate-180' : ''
-                }`}
-                aria-hidden="true"
-              />
-            </button>
-          </div>
         </div>
       </div>
 
@@ -779,11 +811,18 @@ export function TopBar({
               >
                 <Crown className="w-4 h-4 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[var(--text-primary)]">
-                    {user?.isPremiumActive || user?.role === 'admin'
-                      ? 'Paket Premium Aktif'
-                      : 'Paket Free & Pro'}
-                  </div>
+                  {isAuthLoading ? (
+                    <div
+                      className="h-3.5 w-28 rounded bg-[var(--well-bg)] animate-pulse mb-1"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      {user?.isPremiumActive || user?.role === 'admin'
+                        ? 'Paket Premium Aktif'
+                        : 'Paket Free & Pro'}
+                    </div>
+                  )}
                   <div className="text-[11px] text-[var(--text-muted)] truncate">
                     Fitur Premium &amp; batas kuota API
                   </div>
@@ -817,17 +856,24 @@ export function TopBar({
                   className="w-4 h-4 text-[var(--accent-readable)] shrink-0"
                   aria-hidden="true"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="text-xs font-bold text-[var(--text-primary)]">Panel User</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate">
-                    {user
-                      ? `${user.name} · Profil, QR Dinamis & API Key`
-                      : 'Masuk untuk kelola riwayat & API Key'}
-                  </div>
+                  {isAuthLoading ? (
+                    <div
+                      className="h-3 w-44 rounded bg-[var(--panel-bg)] animate-pulse mt-1"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <div className="text-[11px] text-[var(--text-muted)] truncate">
+                      {user
+                        ? `${user.name} · Profil, QR Dinamis & API Key`
+                        : 'Masuk untuk kelola riwayat & API Key'}
+                    </div>
+                  )}
                 </div>
               </button>
 
-              {user?.role === 'admin' && (
+              {!isAuthLoading && user?.role === 'admin' && (
                 <button
                   type="button"
                   role="menuitem"
