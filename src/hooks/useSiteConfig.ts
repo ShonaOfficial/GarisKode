@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   cloneDefaultPremiumPackages,
   DEFAULT_FEATURE_ACCESS,
+  DEFAULT_FEATURE_LOGIN_REQUIRED,
+  DEFAULT_MENU_LOGIN_REQUIRED,
   DEFAULT_PAYMENT_CONTACT_NOTE,
 } from '../../server/planHelpers';
 import type { PublicSiteConfig } from '../types/barcode';
@@ -20,6 +22,8 @@ const DEFAULT_PUBLIC_CONFIG: PublicSiteConfig = {
   announcementEnabled: false,
   announcementText: '',
   featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+  featureLoginRequired: { ...DEFAULT_FEATURE_LOGIN_REQUIRED },
+  menuLoginRequired: { ...DEFAULT_MENU_LOGIN_REQUIRED },
   premiumPackages: cloneDefaultPremiumPackages(),
   paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
   paymentContactUrl: '',
@@ -52,6 +56,14 @@ export function useSiteConfig() {
           featureAccess: {
             ...DEFAULT_FEATURE_ACCESS,
             ...(data.config.featureAccess ?? {}),
+          },
+          featureLoginRequired: {
+            ...DEFAULT_FEATURE_LOGIN_REQUIRED,
+            ...(data.config.featureLoginRequired ?? {}),
+          },
+          menuLoginRequired: {
+            ...DEFAULT_MENU_LOGIN_REQUIRED,
+            ...(data.config.menuLoginRequired ?? {}),
           },
           premiumPackages: Array.isArray(data.config.premiumPackages)
             ? data.config.premiumPackages

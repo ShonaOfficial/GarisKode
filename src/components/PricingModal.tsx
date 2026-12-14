@@ -19,6 +19,7 @@ import {
   getPackageBadgeLabels,
   type FeatureAccessMap,
   type FeatureKey,
+  type FeatureLoginMap,
   type PremiumPackage,
 } from '../../server/planHelpers';
 import type { AuthUser, VoucherPreviewResult } from '../types/barcode';
@@ -31,6 +32,7 @@ interface PricingModalProps {
   user: AuthUser | null;
   isAuthLoading?: boolean;
   featureAccess: FeatureAccessMap;
+  featureLoginRequired?: FeatureLoginMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
@@ -45,6 +47,7 @@ export function PricingModal({
   user,
   isAuthLoading = false,
   featureAccess,
+  featureLoginRequired,
   premiumPackages,
   paymentContactNote,
   paymentContactUrl,
@@ -368,15 +371,26 @@ export function PricingModal({
                 </p>
               ) : (
                 <ul className="space-y-1.5">
-                  {freeFeatures.map((f) => (
-                    <li key={f.key} className="flex items-start gap-2 text-xs text-[var(--text-secondary)]">
-                      <Check
-                        className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5"
-                        aria-hidden="true"
-                      />
-                      <span>{f.label}</span>
-                    </li>
-                  ))}
+                  {freeFeatures.map((f) => {
+                    const needsLogin = Boolean(featureLoginRequired?.[f.key]);
+                    return (
+                      <li key={f.key} className="flex items-start gap-2 text-xs text-[var(--text-secondary)]">
+                        <Check
+                          className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {f.label}
+                          {needsLogin && (
+                            <span className="text-[11px] text-[var(--text-muted)]">
+                              {' '}
+                              · Perlu login gratis
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>

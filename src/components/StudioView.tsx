@@ -64,6 +64,8 @@ import { DynamicQrPanel } from './DynamicQrPanel';
 import { QrTemplateBuilder } from './QrTemplateBuilder';
 import { StudioDrawers, type StudioDrawerTab } from './StudioDrawers';
 import { ThemedSelect } from './ThemedSelect';
+import { ThermalLabelPreviewSection } from './ThermalLabelPreviewSection';
+import type { FeatureAccessDecision } from '../utils/featureAccess';
 
 import type { UpsertDynamicLinkPayload } from '../hooks/useDynamicLinks';
 
@@ -89,6 +91,7 @@ interface StudioViewProps {
   isSignedIn: boolean;
   isAuthLoading?: boolean;
   hasFeature: (key: FeatureKey) => boolean;
+  getFeatureDecision?: (key: FeatureKey) => FeatureAccessDecision;
   onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -113,6 +116,7 @@ export function StudioView({
   isSignedIn,
   isAuthLoading = false,
   hasFeature,
+  getFeatureDecision,
   onRequirePremium,
   onNotify,
 }: StudioViewProps) {
@@ -1439,6 +1443,19 @@ export function StudioView({
           )}
         </aside>
       </div>
+
+      <ThermalLabelPreviewSection
+        config={config}
+        isValid={renderResult.valid}
+        isExportingPdf={isExportingPdf}
+        isAuthLoading={isAuthLoading}
+        hasFeature={hasFeature}
+        getFeatureDecision={getFeatureDecision}
+        onRequirePremium={onRequirePremium}
+        onExportThermalPdf={(copies, preset, directPrint) => {
+          void handleExportA4Pdf(copies, 3, preset, directPrint);
+        }}
+      />
     </div>
   );
 }

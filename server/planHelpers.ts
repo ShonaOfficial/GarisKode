@@ -6,6 +6,7 @@ export type FeatureKey =
   | 'studio_qr_static'
   | 'studio_barcode_1d'
   | 'studio_qr_dynamic'
+  | 'studio_thermal_preview'
   | 'qr_pdf_upload'
   | 'dynamic_qr_bio'
   | 'dynamic_qr_security'
@@ -27,8 +28,20 @@ export type FeatureKey =
   | 'scanner_clone'
   | 'batch_generator'
   | 'batch_vcard'
+  | 'history_workspace'
   | 'cloud_history'
-  | 'api_personal_key';
+  | 'api_docs_playground'
+  | 'api_personal_key'
+  | 'guide_reference';
+
+export type ConfigurableMenuKey =
+  | 'studio'
+  | 'qris'
+  | 'scanner'
+  | 'batch'
+  | 'api'
+  | 'history'
+  | 'guide';
 
 export type FeatureGroupId = 'studio' | 'export' | 'qris' | 'tools';
 
@@ -38,6 +51,15 @@ export interface FeatureDefinition {
   description: string;
   group: FeatureGroupId;
   defaultAccess: FeatureAccessMode;
+  defaultLoginRequired?: boolean;
+}
+
+export interface MenuAccessDefinition {
+  key: ConfigurableMenuKey;
+  label: string;
+  description: string;
+  primaryFeatureKey: FeatureKey | null;
+  defaultLoginRequired: boolean;
 }
 
 export const FEATURE_GROUPS: { id: FeatureGroupId; label: string; description: string }[] = [
@@ -83,30 +105,42 @@ const FEATURE_DEFINITION_MAP: Record<FeatureKey, Omit<FeatureDefinition, 'key'>>
     description: 'Slug pendek dengan tujuan URL yang bisa diubah kapan saja tanpa cetak ulang.',
     group: 'studio',
     defaultAccess: 'premium',
+    defaultLoginRequired: true,
+  },
+  studio_thermal_preview: {
+    label: 'Pratinjau Cetak Stiker Thermal (50×30mm & 40×25mm)',
+    description: 'Pratinjau ukuran asli gulungan stiker thermal 50×30mm dan 40×25mm langsung di bawah Studio.',
+    group: 'studio',
+    defaultAccess: 'free',
+    defaultLoginRequired: false,
   },
   qr_pdf_upload: {
     label: 'Unggah & Hosting Dokumen PDF QR (5 MB)',
     description: 'Unggah berkas PDF ke server untuk QR Statis maupun QR Dinamis tanpa mengubah pola QR.',
     group: 'studio',
     defaultAccess: 'premium',
+    defaultLoginRequired: true,
   },
   dynamic_qr_bio: {
     label: 'Halaman Mini Bio, Menu Kafe & Katalog Toko',
     description: 'Pembuat micro-landing page instan (Bio, Menu, vCard, Toko) di dalam QR Dinamis.',
     group: 'studio',
     defaultAccess: 'premium',
+    defaultLoginRequired: true,
   },
   dynamic_qr_security: {
     label: 'Keamanan QR Dinamis (PIN, Kadaluarsa & Batas Scan)',
     description: 'Lindungi QR Dinamis dengan kunci PIN/sandi, tanggal berakhir otomatis, dan kuota scan.',
     group: 'studio',
     defaultAccess: 'premium',
+    defaultLoginRequired: true,
   },
   dynamic_qr_analytics: {
     label: 'Analitik Grafik QR Dinamis & Unduh Laporan CSV',
     description: 'Grafik tren 7–30 hari, rincian perangkat/OS/browser & ekspor laporan CSV.',
     group: 'studio',
     defaultAccess: 'premium',
+    defaultLoginRequired: true,
   },
   studio_color_gradient: {
     label: 'Warna Kustom, Transparan & Gradasi',
@@ -158,7 +192,7 @@ const FEATURE_DEFINITION_MAP: Record<FeatureKey, Omit<FeatureDefinition, 'key'>>
   },
   export_pdf_a4: {
     label: 'Unduh PDF Lembar Stiker A4, Thermal & Tom & Jerry',
-    description: 'Susun & unduh dokumen PDF ukuran A4, gulungan Thermal (40×30–100×150 mm) & Tom & Jerry.',
+    description: 'Susun & unduh dokumen PDF ukuran A4, gulungan Thermal (40×25, 40×30, 50×30–100×150 mm) & Tom & Jerry.',
     group: 'export',
     defaultAccess: 'premium',
   },
@@ -210,17 +244,40 @@ const FEATURE_DEFINITION_MAP: Record<FeatureKey, Omit<FeatureDefinition, 'key'>>
     group: 'tools',
     defaultAccess: 'premium',
   },
+  history_workspace: {
+    label: 'Halaman Riwayat & Preset Tersimpan',
+    description: 'Akses tab Riwayat untuk memuat ulang, mengekspor, dan mengelola preset desain.',
+    group: 'tools',
+    defaultAccess: 'free',
+    defaultLoginRequired: false,
+  },
   cloud_history: {
     label: 'Simpan Riwayat ke Akun Cloud (D1)',
     description: 'Sinkronkan preset desain ke akun agar bisa dibuka lintas perangkat.',
     group: 'tools',
     defaultAccess: 'free',
+    defaultLoginRequired: true,
+  },
+  api_docs_playground: {
+    label: 'Halaman Dokumentasi REST API & Playground',
+    description: 'Akses halaman dokumentasi endpoint, snippet kode Excel/Sheets/JS, dan tester API.',
+    group: 'tools',
+    defaultAccess: 'free',
+    defaultLoginRequired: false,
   },
   api_personal_key: {
     label: 'Buat & Kelola API Key Pribadi (Excel / Sheets / JS)',
     description: 'Buat kunci API pribadi (gk_live_...) untuk kuota lebih besar dan pelacakan hit.',
     group: 'tools',
     defaultAccess: 'free',
+    defaultLoginRequired: true,
+  },
+  guide_reference: {
+    label: 'Halaman Panduan & Referensi Simbologi',
+    description: 'Buka dokumentasi standar EAN/UPC/Code128/QR Code dan tips cetak.',
+    group: 'tools',
+    defaultAccess: 'free',
+    defaultLoginRequired: false,
   },
 };
 
@@ -234,6 +291,60 @@ export const FEATURE_CATALOG: FeatureDefinition[] = (
 export const ALL_FEATURE_KEYS: FeatureKey[] = FEATURE_CATALOG.map((item) => item.key);
 
 export type FeatureAccessMap = Record<FeatureKey, FeatureAccessMode>;
+export type FeatureLoginMap = Record<FeatureKey, boolean>;
+export type MenuLoginMap = Record<ConfigurableMenuKey, boolean>;
+
+export const MENU_ACCESS_CATALOG: MenuAccessDefinition[] = [
+  {
+    key: 'studio',
+    label: 'Menu Studio Generator',
+    description: 'Halaman utama pembuatan barcode 1D, QR Code, pratinjau thermal & ekspor.',
+    primaryFeatureKey: null,
+    defaultLoginRequired: false,
+  },
+  {
+    key: 'qris',
+    label: 'Menu Desain QRIS',
+    description: 'Studio pemindaian & desain kartu/poster QRIS toko modern.',
+    primaryFeatureKey: 'qris_designer',
+    defaultLoginRequired: false,
+  },
+  {
+    key: 'scanner',
+    label: 'Menu Pemindai',
+    description: 'Pemindai kamera langsung, unggah foto & kloning desain 100%.',
+    primaryFeatureKey: 'scanner_camera_upload',
+    defaultLoginRequired: false,
+  },
+  {
+    key: 'batch',
+    label: 'Menu Buat Massal (Batch)',
+    description: 'Generator barcode & QR Code massal dari daftar teks, CSV, serta vCard.',
+    primaryFeatureKey: 'batch_generator',
+    defaultLoginRequired: false,
+  },
+  {
+    key: 'api',
+    label: 'Menu REST API & Integrasi',
+    description: 'Dokumentasi API publik/pribadi dan manajemen kunci API.',
+    primaryFeatureKey: 'api_docs_playground',
+    defaultLoginRequired: false,
+  },
+  {
+    key: 'history',
+    label: 'Menu Riwayat Tersimpan',
+    description: 'Daftar preset barcode & QR tersimpan lokal maupun sinkronisasi Cloud.',
+    primaryFeatureKey: 'history_workspace',
+    defaultLoginRequired: false,
+  },
+  {
+    key: 'guide',
+    label: 'Menu Panduan Barcode',
+    description: 'Referensi simbologi barcode 1D, standar QR Code & tips cetak.',
+    primaryFeatureKey: 'guide_reference',
+    defaultLoginRequired: false,
+  },
+];
 
 export interface PremiumPackage {
   id: string;
@@ -273,6 +384,78 @@ export const ALL_PREMIUM_FEATURE_ACCESS: FeatureAccessMap = FEATURE_CATALOG.redu
   },
   {} as FeatureAccessMap
 );
+
+export const DEFAULT_FEATURE_LOGIN_REQUIRED: FeatureLoginMap = FEATURE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = Boolean(item.defaultLoginRequired);
+    return acc;
+  },
+  {} as FeatureLoginMap
+);
+
+export const ALL_GUEST_FEATURE_LOGIN: FeatureLoginMap = FEATURE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = false;
+    return acc;
+  },
+  {} as FeatureLoginMap
+);
+
+export const ALL_REQUIRED_FEATURE_LOGIN: FeatureLoginMap = FEATURE_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = true;
+    return acc;
+  },
+  {} as FeatureLoginMap
+);
+
+export const DEFAULT_MENU_LOGIN_REQUIRED: MenuLoginMap = MENU_ACCESS_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = item.defaultLoginRequired;
+    return acc;
+  },
+  {} as MenuLoginMap
+);
+
+export const ALL_PUBLIC_MENU_LOGIN: MenuLoginMap = MENU_ACCESS_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = false;
+    return acc;
+  },
+  {} as MenuLoginMap
+);
+
+export const ALL_REQUIRED_MENU_LOGIN: MenuLoginMap = MENU_ACCESS_CATALOG.reduce(
+  (acc, item) => {
+    acc[item.key] = true;
+    return acc;
+  },
+  {} as MenuLoginMap
+);
+
+export function evaluateFeatureAccess(input: {
+  key: FeatureKey;
+  featureAccess?: FeatureAccessMap;
+  featureLoginRequired?: FeatureLoginMap;
+  isLoggedIn: boolean;
+  isAdmin: boolean;
+  isPremiumActive: boolean;
+}): 'allowed' | 'login_required' | 'premium_required' {
+  const mode = input.featureAccess?.[input.key] ?? DEFAULT_FEATURE_ACCESS[input.key];
+  const requiresLogin =
+    input.featureLoginRequired?.[input.key] ?? DEFAULT_FEATURE_LOGIN_REQUIRED[input.key];
+
+  if (mode === 'premium') {
+    if (input.isAdmin || input.isPremiumActive) return 'allowed';
+    return 'premium_required';
+  }
+
+  if (requiresLogin && !input.isLoggedIn) {
+    return 'login_required';
+  }
+
+  return 'allowed';
+}
 
 const VALID_FEATURE_KEY_SET = new Set<FeatureKey>(ALL_FEATURE_KEYS);
 
@@ -436,6 +619,32 @@ export function sanitizeFeatureAccessMap(raw: unknown): FeatureAccessMap {
   for (const def of FEATURE_CATALOG) {
     const val = record[def.key];
     if (val === 'free' || val === 'premium') {
+      result[def.key] = val;
+    }
+  }
+  return result;
+}
+
+export function sanitizeFeatureLoginMap(raw: unknown): FeatureLoginMap {
+  const result: FeatureLoginMap = { ...DEFAULT_FEATURE_LOGIN_REQUIRED };
+  if (!raw || typeof raw !== 'object') return result;
+  const record = raw as Record<string, unknown>;
+  for (const def of FEATURE_CATALOG) {
+    const val = record[def.key];
+    if (typeof val === 'boolean') {
+      result[def.key] = val;
+    }
+  }
+  return result;
+}
+
+export function sanitizeMenuLoginMap(raw: unknown): MenuLoginMap {
+  const result: MenuLoginMap = { ...DEFAULT_MENU_LOGIN_REQUIRED };
+  if (!raw || typeof raw !== 'object') return result;
+  const record = raw as Record<string, unknown>;
+  for (const def of MENU_ACCESS_CATALOG) {
+    const val = record[def.key];
+    if (typeof val === 'boolean') {
       result[def.key] = val;
     }
   }

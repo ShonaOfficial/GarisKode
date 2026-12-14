@@ -1,13 +1,83 @@
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, Lock, Sparkles } from 'lucide-react';
 import { SYMBOLOGIES } from '../data/barcodePresets';
-import type { BarcodeFormat } from '../types/barcode';
+import type { BarcodeFormat, FeatureKey } from '../types/barcode';
+import type { FeatureAccessDecision } from '../utils/featureAccess';
 
 interface GuideViewProps {
   activeFormat: BarcodeFormat;
   onSelectSymbology: (format: BarcodeFormat, sampleValue: string) => void;
+  isAuthLoading?: boolean;
+  hasFeature?: (key: FeatureKey) => boolean;
+  getFeatureDecision?: (key: FeatureKey) => FeatureAccessDecision;
+  onRequirePremium?: (key: FeatureKey) => void;
 }
 
-export function GuideView({ activeFormat, onSelectSymbology }: GuideViewProps) {
+export function GuideView({
+  activeFormat,
+  onSelectSymbology,
+  isAuthLoading = false,
+  hasFeature,
+  getFeatureDecision,
+  onRequirePremium,
+}: GuideViewProps) {
+  const canGuide = hasFeature ? hasFeature('guide_reference') : true;
+  const guideDecision: FeatureAccessDecision = getFeatureDecision
+    ? getFeatureDecision('guide_reference')
+    : canGuide
+      ? 'allowed'
+      : 'premium_required';
+
+  if (isAuthLoading) {
+    return (
+      <div className="max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 md:pb-10 space-y-5 animate-pulse">
+        <div className="h-7 w-72 rounded-xl bg-[var(--well-bg)]" />
+        <div className="h-4 w-96 max-w-full rounded-lg bg-[var(--well-bg)]" />
+        <div className="ui-panel rounded-2xl h-72 bg-[var(--well-bg)]/50" />
+      </div>
+    );
+  }
+
+  if (!canGuide) {
+    return (
+      <div className="max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-8 pb-24 md:pb-12">
+        <div className="ui-panel rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <h1 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)]">
+            {guideDecision === 'login_required'
+              ? 'Panduan Simbologi memerlukan login akun'
+              : 'Panduan Simbologi khusus paket Premium'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+            {guideDecision === 'login_required'
+              ? 'Masuk atau daftar akun gratis untuk membuka referensi lengkap format barcode 1D, QR Code, dan standar cetak warna.'
+              : 'Aktifkan paket Premium untuk mengakses referensi lengkap simbologi barcode & panduan cetak profesional.'}
+          </p>
+          {onRequirePremium && (
+            <button
+              type="button"
+              onClick={() => onRequirePremium('guide_reference')}
+              className="btn btn-sm h-10 min-h-0 px-5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+            >
+              {guideDecision === 'login_required' ? (
+                <>
+                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Masuk / Daftar Gratis</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Buka Paket Premium</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-[1360px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-5 sm:pt-6 pb-24 md:pb-10 space-y-6 sm:space-y-8">
       <div className="animate-fade-in">

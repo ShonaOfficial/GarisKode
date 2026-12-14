@@ -1,11 +1,17 @@
 import {
   cloneDefaultPremiumPackages,
   DEFAULT_FEATURE_ACCESS,
+  DEFAULT_FEATURE_LOGIN_REQUIRED,
+  DEFAULT_MENU_LOGIN_REQUIRED,
   DEFAULT_PAYMENT_CONTACT_NOTE,
   sanitizeFeatureAccessMap,
+  sanitizeFeatureLoginMap,
+  sanitizeMenuLoginMap,
   sanitizePaymentContactUrl,
   sanitizePremiumPackages,
   type FeatureAccessMap,
+  type FeatureLoginMap,
+  type MenuLoginMap,
   type PremiumPackage,
 } from './planHelpers.ts';
 
@@ -34,6 +40,8 @@ export interface SiteSettingsRecord {
   announcementEnabled: boolean;
   announcementText: string;
   featureAccess: FeatureAccessMap;
+  featureLoginRequired: FeatureLoginMap;
+  menuLoginRequired: MenuLoginMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
@@ -61,6 +69,8 @@ export interface PublicSiteConfig {
   announcementEnabled: boolean;
   announcementText: string;
   featureAccess: FeatureAccessMap;
+  featureLoginRequired: FeatureLoginMap;
+  menuLoginRequired: MenuLoginMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
@@ -94,6 +104,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
   announcementEnabled: false,
   announcementText: '',
   featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+  featureLoginRequired: { ...DEFAULT_FEATURE_LOGIN_REQUIRED },
+  menuLoginRequired: { ...DEFAULT_MENU_LOGIN_REQUIRED },
   premiumPackages: cloneDefaultPremiumPackages(),
   paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
   paymentContactUrl: '',
@@ -255,6 +267,8 @@ export function validateAndNormalizeSiteSettings(
   const announcementText = normalizePlainTextBlock(str('announcementText'), 220);
 
   const featureAccess = sanitizeFeatureAccessMap(input['featureAccess']);
+  const featureLoginRequired = sanitizeFeatureLoginMap(input['featureLoginRequired']);
+  const menuLoginRequired = sanitizeMenuLoginMap(input['menuLoginRequired']);
   const premiumPackages = sanitizePremiumPackages(input['premiumPackages'], featureAccess);
   const paymentContactNote =
     normalizePlainTextBlock(str('paymentContactNote'), 320) || DEFAULT_PAYMENT_CONTACT_NOTE;
@@ -338,6 +352,8 @@ export function validateAndNormalizeSiteSettings(
     announcementEnabled: Boolean(input['announcementEnabled']) && Boolean(announcementText),
     announcementText,
     featureAccess,
+    featureLoginRequired,
+    menuLoginRequired,
     premiumPackages,
     paymentContactNote,
     paymentContactUrl,
@@ -356,6 +372,8 @@ export function validateAndNormalizeSiteSettings(
 
 export function toPublicSiteConfig(settings: SiteSettingsRecord): PublicSiteConfig {
   const featureAccess = sanitizeFeatureAccessMap(settings.featureAccess);
+  const featureLoginRequired = sanitizeFeatureLoginMap(settings.featureLoginRequired);
+  const menuLoginRequired = sanitizeMenuLoginMap(settings.menuLoginRequired);
   const premiumPackages = sanitizePremiumPackages(settings.premiumPackages, featureAccess).filter(
     (p) => p.active
   );
@@ -371,6 +389,8 @@ export function toPublicSiteConfig(settings: SiteSettingsRecord): PublicSiteConf
     announcementEnabled: settings.announcementEnabled,
     announcementText: settings.announcementText,
     featureAccess,
+    featureLoginRequired,
+    menuLoginRequired,
     premiumPackages,
     paymentContactNote: settings.paymentContactNote || DEFAULT_PAYMENT_CONTACT_NOTE,
     paymentContactUrl: settings.paymentContactUrl || '',

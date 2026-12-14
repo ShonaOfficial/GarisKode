@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Lock,
+  LogIn,
   Megaphone,
   XCircle,
 } from 'lucide-react';
+import { getFeatureDefinition, MENU_ACCESS_CATALOG } from '../server/planHelpers';
 import { AccountModal } from './components/AccountModal';
 import { AdminView } from './components/AdminView';
 import { ApiDocsView } from './components/ApiDocsView';
@@ -30,13 +33,14 @@ import type {
   AppView,
   BarcodeConfig,
   BarcodeFormat,
+  ConfigurableMenuKey,
   FeatureKey,
   PngScale,
   PublicDynamicQrResolution,
   UiTheme,
 } from './types/barcode';
 import type { RenderResult } from './utils/barcodeEngine';
-import { hasFeatureAccess } from './utils/featureAccess';
+import { getFeatureAccessDecision, hasFeatureAccess } from './utils/featureAccess';
 import type { QrisParsedData } from './utils/qrisParser';
 
 interface ToastState {
@@ -122,15 +126,51 @@ export default function App() {
   const auth = useAuth();
   const { siteConfig, setSiteConfig } = useSiteConfig();
 
-  const hasFeature = useCallback(
-    (key: FeatureKey) => hasFeatureAccess(auth.user, siteConfig.featureAccess, key),
-    [auth.user, siteConfig.featureAccess]
+  const getFeatureDecision = useCallback(
+    (key: FeatureKey) =>
+      getFeatureAccessDecision(
+        auth.user,
+        siteConfig.featureAccess,
+        siteConfig.featureLoginRequired,
+        key
+      ),
+    [auth.user, siteConfig.featureAccess, siteConfig.featureLoginRequired]
   );
 
-  const handleRequirePremium = useCallback((key: FeatureKey) => {
-    setLockedFeatureKey(key);
-    setPricingModalOpen(true);
-  }, []);
+  const hasFeature = useCallback(
+    (key: FeatureKey) =>
+      hasFeatureAccess(
+        auth.user,
+        siteConfig.featureAccess,
+        key,
+        siteConfig.featureLoginRequired
+      ),
+    [auth.user, siteConfig.featureAccess, siteConfig.featureLoginRequired]
+  );
+
+  const handleRequirePremium = useCallback(
+    (key: FeatureKey) => {
+      const decision = getFeatureAccessDecision(
+        auth.user,
+        siteConfig.featureAccess,
+        siteConfig.featureLoginRequired,
+        key
+      );
+      if (decision === 'login_required') {
+        const def = getFeatureDefinition(key);
+        setToast({
+          id: Date.now(),
+          message: `Masuk atau daftar akun gratis untuk menggunakan "${def.label}".`,
+          tone: 'success',
+        });
+        setAccountModalOpen(true);
+        return;
+      }
+      setLockedFeatureKey(key);
+      setPricingModalOpen(true);
+    },
+    [auth.user, siteConfig.featureAccess, siteConfig.featureLoginRequired]
+  );
 
   const handleOpenPricing = useCallback(() => {
     setLockedFeatureKey(null);
@@ -430,6 +470,7 @@ export default function App() {
         user={auth.user}
         isAuthLoading={auth.isAuthLoading}
         canClaimAdmin={auth.canClaimAdmin}
+        menuLoginRequired={siteConfig.menuLoginRequired}
         onOpenAccountModal={() => setAccountModalOpen(true)}
         onOpenPricingModal={handleOpenPricing}
         onLogout={auth.logout}
@@ -447,103 +488,184 @@ export default function App() {
       )}
 
       <main className="flex-1" key={activeView}>
-        {activeView === 'studio' && (
-          <StudioView
-            config={config}
-            onChangeConfig={setConfig}
-            pngScale={pngScale}
-            onChangePngScale={setPngScale}
-            onRenderStateChange={setRenderState}
-            onSaveToHistory={saveItem}
-            dynamicLinks={dynamicLinks}
-            loadingDynamicLinks={loadingDynamicLinks}
-            onRefreshDynamicLinks={refreshDynamicLinks}
-            onSaveDynamicLink={saveDynamicLink}
-            onToggleDynamicActive={toggleDynamicActive}
-            onRemoveDynamicLink={removeDynamicLink}
-            onTestDynamicScan={handleTestDynamicScan}
-            onFetchDynamicAnalytics={fetchLinkAnalytics}
-            onOpenScannerTest={handleOpenScannerTest}
-            onOpenAccountModal={() => setAccountModalOpen(true)}
-            isSignedIn={Boolean(auth.user)}
-            isAuthLoading={auth.isAuthLoading}
-            hasFeature={hasFeature}
-            onRequirePremium={handleRequirePremium}
-            onNotify={notify}
-          />
-        )}
+        {(() => {
+          const configurableMeta = MENU_ACCESS_CATALOG.find(
+            (m) => m.key === (activeView as ConfigurableMenuKey)
+          );
+          const menuRequiresLogin = Boolean(
+            configurableMeta && siteConfig.menuLoginRequired?.[configurableMeta.key]
+          );
 
-        {activeView === 'qris' && (
-          <QrisDesignerView
-            initialQris={activeQrisData}
-            onQrisLoaded={setActiveQrisData}
-            hasFeature={hasFeature}
-            onRequirePremium={handleRequirePremium}
-            onNotify={notify}
-          />
-        )}
+          if (menuRequiresLogin && auth.isAuthLoading) {
+            return (
+              <section
+                aria-busy="true"
+                aria-label="Memeriksa akses menu"
+                className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-5 animate-pulse"
+              >
+                <div className="ui-panel rounded-2xl p-6 space-y-3">
+                  <div className="h-4 w-44 rounded bg-[var(--well-bg)]" />
+                  <div className="h-7 w-72 max-w-full rounded bg-[var(--well-bg)]" />
+                </div>
+                <div className="ui-panel rounded-2xl h-64 bg-[var(--well-bg)]/50" />
+              </section>
+            );
+          }
 
-        {activeView === 'scanner' && (
-          <ScannerView
-            studioConfig={config}
-            autoTestStudio={autoTestScanner}
-            onConsumeAutoTest={() => setAutoTestScanner(false)}
-            onApplyClonedConfig={handleApplyClonedConfig}
-            onUseScannedInStudio={handleUseScannedInStudio}
-            onOpenDynamicSlug={handleTestDynamicScan}
-            onOpenQrisDesigner={handleOpenQrisDesigner}
-            hasFeature={hasFeature}
-            onRequirePremium={handleRequirePremium}
-            onNotify={notify}
-          />
-        )}
+          if (menuRequiresLogin && !auth.isAuthLoading && !auth.user && configurableMeta) {
+            return (
+              <section className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-14">
+                <div className="ui-panel rounded-3xl p-6 sm:p-9 max-w-xl mx-auto text-center space-y-4">
+                  <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center mx-auto">
+                    <Lock className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold text-[var(--accent-readable)]">
+                      Akses Menu Terproteksi Login
+                    </div>
+                    <h1 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)]">
+                      {configurableMeta.label} memerlukan login akun
+                    </h1>
+                    <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+                      {configurableMeta.description} Masuk atau daftar akun gratis terlebih dahulu untuk membuka menu ini.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setAccountModalOpen(true)}
+                      className="btn btn-sm h-10 min-h-0 px-5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+                    >
+                      <LogIn className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Masuk / Daftar Akun</span>
+                    </button>
+                    {activeView !== 'studio' && !siteConfig.menuLoginRequired?.studio && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveView('studio')}
+                        className="btn btn-sm h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
+                      >
+                        Kembali ke Studio
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          }
 
-        {activeView === 'batch' && (
-          <BatchView
-            baseConfig={config}
-            pngScale={pngScale}
-            onEditStyleInStudio={() => setActiveView('studio')}
-            onOpenItemInStudio={handleOpenBatchItemInStudio}
-            onOpenConfigInStudio={handleLoadInStudio}
-            hasFeature={hasFeature}
-            onRequirePremium={handleRequirePremium}
-            onNotify={notify}
-          />
-        )}
+          return (
+            <>
+              {activeView === 'studio' && (
+                <StudioView
+                  config={config}
+                  onChangeConfig={setConfig}
+                  pngScale={pngScale}
+                  onChangePngScale={setPngScale}
+                  onRenderStateChange={setRenderState}
+                  onSaveToHistory={saveItem}
+                  dynamicLinks={dynamicLinks}
+                  loadingDynamicLinks={loadingDynamicLinks}
+                  onRefreshDynamicLinks={refreshDynamicLinks}
+                  onSaveDynamicLink={saveDynamicLink}
+                  onToggleDynamicActive={toggleDynamicActive}
+                  onRemoveDynamicLink={removeDynamicLink}
+                  onTestDynamicScan={handleTestDynamicScan}
+                  onFetchDynamicAnalytics={fetchLinkAnalytics}
+                  onOpenScannerTest={handleOpenScannerTest}
+                  onOpenAccountModal={() => setAccountModalOpen(true)}
+                  isSignedIn={Boolean(auth.user)}
+                  isAuthLoading={auth.isAuthLoading}
+                  hasFeature={hasFeature}
+                  getFeatureDecision={getFeatureDecision}
+                  onRequirePremium={handleRequirePremium}
+                  onNotify={notify}
+                />
+              )}
 
-        {activeView === 'history' && (
-          <HistoryView
-            items={historyItems}
-            pngScale={pngScale}
-            onLoadInStudio={handleLoadInStudio}
-            onRemoveItem={removeItem}
-            onClearAll={clearAll}
-            onGoToStudio={() => setActiveView('studio')}
-            hasFeature={hasFeature}
-            onRequirePremium={handleRequirePremium}
-            onNotify={notify}
-          />
-        )}
+              {activeView === 'qris' && (
+                <QrisDesignerView
+                  initialQris={activeQrisData}
+                  onQrisLoaded={setActiveQrisData}
+                  hasFeature={hasFeature}
+                  getFeatureDecision={getFeatureDecision}
+                  onRequirePremium={handleRequirePremium}
+                  onNotify={notify}
+                />
+              )}
 
-        {activeView === 'api' && (
-          <ApiDocsView
-            user={auth.user}
-            isAuthLoading={auth.isAuthLoading}
-            canonicalOrigin={siteConfig.canonicalUrl}
-            siteConfig={siteConfig}
-            hasFeature={hasFeature}
-            onRequirePremium={handleRequirePremium}
-            onOpenAccountModal={() => setAccountModalOpen(true)}
-            onNotify={notify}
-          />
-        )}
+              {activeView === 'scanner' && (
+                <ScannerView
+                  studioConfig={config}
+                  autoTestStudio={autoTestScanner}
+                  onConsumeAutoTest={() => setAutoTestScanner(false)}
+                  onApplyClonedConfig={handleApplyClonedConfig}
+                  onUseScannedInStudio={handleUseScannedInStudio}
+                  onOpenDynamicSlug={handleTestDynamicScan}
+                  onOpenQrisDesigner={handleOpenQrisDesigner}
+                  hasFeature={hasFeature}
+                  onRequirePremium={handleRequirePremium}
+                  onNotify={notify}
+                />
+              )}
 
-        {activeView === 'guide' && (
-          <GuideView
-            activeFormat={config.format}
-            onSelectSymbology={handleSelectSymbology}
-          />
-        )}
+              {activeView === 'batch' && (
+                <BatchView
+                  baseConfig={config}
+                  pngScale={pngScale}
+                  onEditStyleInStudio={() => setActiveView('studio')}
+                  onOpenItemInStudio={handleOpenBatchItemInStudio}
+                  onOpenConfigInStudio={handleLoadInStudio}
+                  hasFeature={hasFeature}
+                  getFeatureDecision={getFeatureDecision}
+                  onRequirePremium={handleRequirePremium}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeView === 'history' && (
+                <HistoryView
+                  items={historyItems}
+                  pngScale={pngScale}
+                  onLoadInStudio={handleLoadInStudio}
+                  onRemoveItem={removeItem}
+                  onClearAll={clearAll}
+                  onGoToStudio={() => setActiveView('studio')}
+                  isAuthLoading={auth.isAuthLoading}
+                  hasFeature={hasFeature}
+                  getFeatureDecision={getFeatureDecision}
+                  onRequirePremium={handleRequirePremium}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeView === 'api' && (
+                <ApiDocsView
+                  user={auth.user}
+                  isAuthLoading={auth.isAuthLoading}
+                  canonicalOrigin={siteConfig.canonicalUrl}
+                  siteConfig={siteConfig}
+                  hasFeature={hasFeature}
+                  getFeatureDecision={getFeatureDecision}
+                  onRequirePremium={handleRequirePremium}
+                  onOpenAccountModal={() => setAccountModalOpen(true)}
+                  onNotify={notify}
+                />
+              )}
+
+              {activeView === 'guide' && (
+                <GuideView
+                  activeFormat={config.format}
+                  onSelectSymbology={handleSelectSymbology}
+                  isAuthLoading={auth.isAuthLoading}
+                  hasFeature={hasFeature}
+                  getFeatureDecision={getFeatureDecision}
+                  onRequirePremium={handleRequirePremium}
+                />
+              )}
+            </>
+          );
+        })()}
 
         {activeView === 'user-panel' && (
           <UserPanelView
@@ -682,7 +804,13 @@ export default function App() {
       </footer>
 
       {/* Smooth Floating Mobile Bottom Navigation Pill (collapses smoothly on scroll) */}
-      <SmoothBottomNav activeView={activeView} onChangeView={setActiveView} />
+      <SmoothBottomNav
+        activeView={activeView}
+        onChangeView={setActiveView}
+        user={auth.user}
+        isAuthLoading={auth.isAuthLoading}
+        menuLoginRequired={siteConfig.menuLoginRequired}
+      />
 
       {/* Account Auth & Profile Modal */}
       <AccountModal
@@ -733,6 +861,7 @@ export default function App() {
         user={auth.user}
         isAuthLoading={auth.isAuthLoading}
         featureAccess={siteConfig.featureAccess}
+        featureLoginRequired={siteConfig.featureLoginRequired}
         premiumPackages={siteConfig.premiumPackages}
         paymentContactNote={siteConfig.paymentContactNote}
         paymentContactUrl={siteConfig.paymentContactUrl}

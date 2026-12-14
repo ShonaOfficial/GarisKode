@@ -13,10 +13,12 @@ import {
   Printer,
   Shuffle,
   SlidersHorizontal,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { SYMBOLOGIES } from '../data/barcodePresets';
 import type { BarcodeConfig, FeatureKey, PngScale } from '../types/barcode';
+import type { FeatureAccessDecision } from '../utils/featureAccess';
 import {
   exportBarcodeAsPng,
   exportBarcodeAsSvg,
@@ -44,6 +46,7 @@ interface BatchViewProps {
   onOpenItemInStudio: (value: string) => void;
   onOpenConfigInStudio: (config: BarcodeConfig) => void;
   hasFeature: (key: FeatureKey) => boolean;
+  getFeatureDecision?: (key: FeatureKey) => FeatureAccessDecision;
   onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -113,12 +116,23 @@ export function BatchView({
   onOpenItemInStudio,
   onOpenConfigInStudio,
   hasFeature,
+  getFeatureDecision,
   onRequirePremium,
   onNotify,
 }: BatchViewProps) {
   const csvInputRef = useRef<HTMLInputElement | null>(null);
   const canBatchVcard = hasFeature('batch_vcard');
   const canBatchGeneral = hasFeature('batch_generator');
+  const vcardDecision: FeatureAccessDecision = getFeatureDecision
+    ? getFeatureDecision('batch_vcard')
+    : canBatchVcard
+      ? 'allowed'
+      : 'premium_required';
+  const batchGeneralDecision: FeatureAccessDecision = getFeatureDecision
+    ? getFeatureDecision('batch_generator')
+    : canBatchGeneral
+      ? 'allowed'
+      : 'premium_required';
   const canExportPng = hasFeature('export_png');
   const canExportPngHd = hasFeature('export_png_hd');
   const canExportSvg = hasFeature('export_svg');
@@ -601,11 +615,17 @@ export function BatchView({
         ) : (
           <div className="ui-panel rounded-3xl p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 animate-fade-in">
             <div className="w-12 h-12 rounded-2xl ui-well flex items-center justify-center mx-auto">
-              <Crown className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+              {vcardDecision === 'login_required' ? (
+                <Lock className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+              ) : (
+                <Crown className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+              )}
             </div>
             <div className="space-y-1.5">
               <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-                Generator Kartu Nama Massal (vCard) Termasuk Paket Premium
+                {vcardDecision === 'login_required'
+                  ? 'Generator Kartu Nama Massal (vCard) Memerlukan Login'
+                  : 'Generator Kartu Nama Massal (vCard) Termasuk Paket Premium'}
               </h2>
               <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
                 Buat ratusan QR vCard 3.0 &amp; ID Card karyawan sekaligus dengan impor CSV, file kontak .vcf, PDF A4, dan unduhan arsip ZIP.
@@ -616,19 +636,34 @@ export function BatchView({
               onClick={() => onRequirePremium('batch_vcard')}
               className="btn h-11 min-h-0 px-5 text-sm rounded-xl ui-btn ui-btn-primary"
             >
-              <Crown className="w-4 h-4" aria-hidden="true" />
-              <span>Lihat Paket Premium</span>
+              {vcardDecision === 'login_required' ? (
+                <>
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>Masuk / Daftar Gratis</span>
+                </>
+              ) : (
+                <>
+                  <Crown className="w-4 h-4" aria-hidden="true" />
+                  <span>Lihat Paket Premium</span>
+                </>
+              )}
             </button>
           </div>
         )
       ) : !canBatchGeneral ? (
         <div className="ui-panel rounded-3xl p-8 sm:p-10 text-center max-w-xl mx-auto space-y-4 animate-fade-in">
           <div className="w-12 h-12 rounded-2xl ui-well flex items-center justify-center mx-auto">
-            <Crown className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+            {batchGeneralDecision === 'login_required' ? (
+              <Lock className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+            ) : (
+              <Crown className="w-6 h-6 text-[var(--accent-readable)]" aria-hidden="true" />
+            )}
           </div>
           <div className="space-y-1.5">
             <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-              Generator Massal &amp; Impor CSV Termasuk Paket Premium
+              {batchGeneralDecision === 'login_required'
+                ? 'Generator Massal & Impor CSV Memerlukan Login'
+                : 'Generator Massal & Impor CSV Termasuk Paket Premium'}
             </h2>
             <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
               Impor daftar kode CSV hingga 80 baris sekaligus, buat label produk massal, dan ekspor serentak ke ZIP, SVG Sheet, atau PDF A4.
@@ -639,8 +674,17 @@ export function BatchView({
             onClick={() => onRequirePremium('batch_generator')}
             className="btn h-11 min-h-0 px-5 text-sm rounded-xl ui-btn ui-btn-primary"
           >
-            <Crown className="w-4 h-4" aria-hidden="true" />
-            <span>Lihat Paket Premium</span>
+            {batchGeneralDecision === 'login_required' ? (
+              <>
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <span>Masuk / Daftar Gratis</span>
+              </>
+            ) : (
+              <>
+                <Crown className="w-4 h-4" aria-hidden="true" />
+                <span>Lihat Paket Premium</span>
+              </>
+            )}
           </button>
         </div>
       ) : (

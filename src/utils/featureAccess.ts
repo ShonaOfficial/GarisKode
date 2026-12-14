@@ -1,7 +1,10 @@
 import {
   DEFAULT_FEATURE_ACCESS,
+  DEFAULT_FEATURE_LOGIN_REQUIRED,
+  evaluateFeatureAccess,
   type FeatureAccessMap,
   type FeatureKey,
+  type FeatureLoginMap,
 } from '../../server/planHelpers';
 import type { AdminUserSummary, AuthUser } from '../types/barcode';
 
@@ -10,17 +13,31 @@ export type PlanAwareUser = Pick<
   'role' | 'planTier' | 'effectivePlan' | 'premiumExpiresAt' | 'isPremiumActive' | 'isPremiumLifetime' | 'isPremiumExpired'
 >;
 
+export type FeatureAccessDecision = 'allowed' | 'login_required' | 'premium_required';
+
+export function getFeatureAccessDecision(
+  user: PlanAwareUser | null | undefined,
+  featureAccess: FeatureAccessMap | undefined,
+  featureLoginRequired: FeatureLoginMap | undefined,
+  key: FeatureKey
+): FeatureAccessDecision {
+  return evaluateFeatureAccess({
+    key,
+    featureAccess: featureAccess ?? DEFAULT_FEATURE_ACCESS,
+    featureLoginRequired: featureLoginRequired ?? DEFAULT_FEATURE_LOGIN_REQUIRED,
+    isLoggedIn: Boolean(user),
+    isAdmin: user?.role === 'admin',
+    isPremiumActive: Boolean(user?.isPremiumActive),
+  });
+}
+
 export function hasFeatureAccess(
   user: PlanAwareUser | null | undefined,
   featureAccess: FeatureAccessMap | undefined,
-  key: FeatureKey
+  key: FeatureKey,
+  featureLoginRequired?: FeatureLoginMap
 ): boolean {
-  const map = featureAccess ?? DEFAULT_FEATURE_ACCESS;
-  const mode = map[key] ?? DEFAULT_FEATURE_ACCESS[key];
-  if (mode === 'free') return true;
-  if (!user) return false;
-  if (user.role === 'admin') return true;
-  return Boolean(user.isPremiumActive);
+  return getFeatureAccessDecision(user, featureAccess, featureLoginRequired, key) === 'allowed';
 }
 
 export function guardFeatureAccess(

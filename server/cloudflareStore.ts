@@ -4,6 +4,10 @@ import path from 'node:path';
 
 import {
   resolveEffectiveUserPlan,
+  sanitizeFeatureAccessMap,
+  sanitizeFeatureLoginMap,
+  sanitizeMenuLoginMap,
+  sanitizePremiumPackages,
   type DurationUnit,
   type PlanTier,
 } from './planHelpers.ts';
@@ -1227,9 +1231,14 @@ export async function getSiteSettings(): Promise<SiteSettingsRecord> {
       );
       if (rows[0]?.settings_json) {
         const parsed = JSON.parse(rows[0].settings_json) as Partial<SiteSettingsRecord>;
+        const featureAccess = sanitizeFeatureAccessMap(parsed.featureAccess);
         loaded = {
           ...DEFAULT_SITE_SETTINGS,
           ...parsed,
+          featureAccess,
+          featureLoginRequired: sanitizeFeatureLoginMap(parsed.featureLoginRequired),
+          menuLoginRequired: sanitizeMenuLoginMap(parsed.menuLoginRequired),
+          premiumPackages: sanitizePremiumPackages(parsed.premiumPackages, featureAccess),
           updatedBy: rows[0].updated_by ?? parsed.updatedBy ?? null,
           updatedAt: rows[0].updated_at ?? parsed.updatedAt ?? DEFAULT_SITE_SETTINGS.updatedAt,
         };
@@ -1241,7 +1250,15 @@ export async function getSiteSettings(): Promise<SiteSettingsRecord> {
   } else {
     const store = readLocalStore();
     if (store.siteSettings) {
-      loaded = { ...DEFAULT_SITE_SETTINGS, ...store.siteSettings };
+      const featureAccess = sanitizeFeatureAccessMap(store.siteSettings.featureAccess);
+      loaded = {
+        ...DEFAULT_SITE_SETTINGS,
+        ...store.siteSettings,
+        featureAccess,
+        featureLoginRequired: sanitizeFeatureLoginMap(store.siteSettings.featureLoginRequired),
+        menuLoginRequired: sanitizeMenuLoginMap(store.siteSettings.menuLoginRequired),
+        premiumPackages: sanitizePremiumPackages(store.siteSettings.premiumPackages, featureAccess),
+      };
     }
   }
 

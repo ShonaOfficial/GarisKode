@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AppView } from '../types/barcode';
+import { Lock } from 'lucide-react';
+import type { AppView, AuthUser, ConfigurableMenuKey, MenuLoginMap } from '../types/barcode';
 
 interface SmoothBottomNavProps {
   activeView: AppView;
   onChangeView: (view: AppView) => void;
+  user?: AuthUser | null;
+  isAuthLoading?: boolean;
+  menuLoginRequired?: MenuLoginMap;
 }
 
 type BottomTabId = 'studio' | 'history' | 'scanner' | 'guide' | 'user-panel';
@@ -90,7 +94,13 @@ function renderTabIcon(id: BottomTabId) {
   }
 }
 
-export function SmoothBottomNav({ activeView, onChangeView }: SmoothBottomNavProps) {
+export function SmoothBottomNav({
+  activeView,
+  onChangeView,
+  user,
+  isAuthLoading = false,
+  menuLoginRequired,
+}: SmoothBottomNavProps) {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const isCollapsedRef = useRef(false);
   const lastScrollYRef = useRef(0);
@@ -158,17 +168,36 @@ export function SmoothBottomNav({ activeView, onChangeView }: SmoothBottomNavPro
     >
       {ITEMS.map((item) => {
         const isActive = activeTabId === item.id;
+        const locked =
+          !isAuthLoading &&
+          !user &&
+          item.id !== 'user-panel' &&
+          Boolean(menuLoginRequired?.[item.id as ConfigurableMenuKey]);
         return (
           <button
             key={item.id}
             type="button"
             data-name={item.name}
-            aria-label={isCollapsed && isActive ? `Buka navigasi (${item.name})` : item.name}
+            aria-label={
+              isCollapsed && isActive
+                ? `Buka navigasi (${item.name})`
+                : locked
+                  ? `${item.name} (Perlu login)`
+                  : item.name
+            }
             aria-current={isActive ? 'page' : undefined}
             onClick={() => handleItemClick(item.id)}
             className={`gk-smooth-nav-item${isActive ? ' active' : ''}`}
           >
-            <span className="gk-smooth-icon-box">{renderTabIcon(item.id)}</span>
+            <span className="gk-smooth-icon-box relative">
+              {renderTabIcon(item.id)}
+              {locked && (
+                <Lock
+                  className="w-3 h-3 text-[var(--accent-readable)] absolute -top-1 -right-1.5"
+                  aria-hidden="true"
+                />
+              )}
+            </span>
             <span className="gk-smooth-nav-text">{item.name}</span>
           </button>
         );

@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   LayoutGrid,
   Layers,
+  Lock,
   LogOut,
   Menu,
   Moon,
@@ -21,7 +22,14 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { AppNotification, AppView, AuthUser, UiTheme } from '../types/barcode';
+import type {
+  AppNotification,
+  AppView,
+  AuthUser,
+  ConfigurableMenuKey,
+  MenuLoginMap,
+  UiTheme,
+} from '../types/barcode';
 import { NotificationsMenu } from './NotificationsMenu';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -39,6 +47,7 @@ interface TopBarProps {
   user: AuthUser | null;
   isAuthLoading: boolean;
   canClaimAdmin: boolean;
+  menuLoginRequired?: MenuLoginMap;
   onOpenAccountModal: () => void;
   onOpenPricingModal: () => void;
   onLogout: () => Promise<void>;
@@ -103,10 +112,16 @@ export function TopBar({
   user,
   isAuthLoading,
   canClaimAdmin,
+  menuLoginRequired,
   onOpenAccountModal,
   onOpenPricingModal,
   onLogout,
 }: TopBarProps) {
+  const isMenuLocked = (view: AppView): boolean => {
+    if (isAuthLoading || user) return false;
+    if (!menuLoginRequired) return false;
+    return Boolean(menuLoginRequired[view as ConfigurableMenuKey]);
+  };
   const [openDropdown, setOpenDropdown] = useState<OpenDropdown>('none');
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -190,11 +205,13 @@ export function TopBar({
         >
           {PRIMARY_NAV.map((item) => {
             const isActive = activeView === item.id;
+            const locked = isMenuLocked(item.id);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => navigateAndClose(item.id)}
+                title={locked ? `${item.label} (Perlu login akun)` : item.desc}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs lg:text-[13px] font-semibold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
                   isActive
                     ? 'ui-mode-active'
@@ -202,6 +219,14 @@ export function TopBar({
                 }`}
               >
                 <span>{item.label}</span>
+                {locked && (
+                  <Lock
+                    className={`w-3 h-3 shrink-0 ${
+                      isActive ? 'text-white/85' : 'text-[var(--accent-readable)]'
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
             );
           })}
@@ -239,6 +264,7 @@ export function TopBar({
                 </div>
                 {SECONDARY_NAV.map(({ id, label, desc, Icon }) => {
                   const active = activeView === id;
+                  const locked = isMenuLocked(id);
                   return (
                     <button
                       key={id}
@@ -262,7 +288,12 @@ export function TopBar({
                       </span>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                          <span>{label}</span>
+                          <span className="inline-flex items-center gap-1.5">
+                            <span>{label}</span>
+                            {locked && (
+                              <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                            )}
+                          </span>
                           {id === 'history' && historyCount > 0 && (
                             <span className="font-mono text-[11px] text-[var(--accent-readable)] tabular-nums">
                               {historyCount}
@@ -722,6 +753,7 @@ export function TopBar({
             <div className="grid grid-cols-2 gap-1.5">
               {PRIMARY_NAV.map(({ id, label, desc, Icon }, index) => {
                 const isActive = activeView === id;
+                const locked = isMenuLocked(id);
                 const spanFull = PRIMARY_NAV.length % 2 === 1 && index === PRIMARY_NAV.length - 1;
                 return (
                   <button
@@ -744,7 +776,17 @@ export function TopBar({
                       aria-hidden="true"
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-bold leading-tight truncate">{label}</div>
+                      <div className="text-xs font-bold leading-tight truncate inline-flex items-center gap-1">
+                        <span>{label}</span>
+                        {locked && (
+                          <Lock
+                            className={`w-3 h-3 shrink-0 ${
+                              isActive ? 'text-white/85' : 'text-[var(--accent-readable)]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </div>
                       <div
                         className={`text-[10px] leading-tight truncate mt-0.5 ${
                           isActive ? 'text-white/75' : 'text-[var(--text-muted)]'
@@ -767,6 +809,7 @@ export function TopBar({
             <div className="space-y-1">
               {SECONDARY_NAV.map(({ id, label, desc, Icon }) => {
                 const isActive = activeView === id;
+                const locked = isMenuLocked(id);
                 return (
                   <button
                     key={id}
@@ -785,8 +828,11 @@ export function TopBar({
                         aria-hidden="true"
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[var(--text-primary)]">
-                          {label}
+                        <div className="text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                          <span>{label}</span>
+                          {locked && (
+                            <Lock className="w-3 h-3 text-[var(--accent-readable)] shrink-0" aria-hidden="true" />
+                          )}
                         </div>
                         <div className="text-[11px] text-[var(--text-muted)] truncate">{desc}</div>
                       </div>

@@ -269,13 +269,25 @@ export type RobotsMetaPolicy =
   | 'noindex, nofollow';
 
 import type {
+  ConfigurableMenuKey,
   DurationUnit,
   FeatureAccessMap,
+  FeatureLoginMap,
+  MenuLoginMap,
   PlanTier,
   PremiumPackage,
 } from '../../server/planHelpers';
 
-export type { DurationUnit, FeatureAccessMap, FeatureKey, PlanTier, PremiumPackage } from '../../server/planHelpers';
+export type {
+  ConfigurableMenuKey,
+  DurationUnit,
+  FeatureAccessMap,
+  FeatureKey,
+  FeatureLoginMap,
+  MenuLoginMap,
+  PlanTier,
+  PremiumPackage,
+} from '../../server/planHelpers';
 
 export interface AuthUser {
   id: string;
@@ -330,6 +342,8 @@ export interface SiteSettings {
   announcementEnabled: boolean;
   announcementText: string;
   featureAccess: FeatureAccessMap;
+  featureLoginRequired: FeatureLoginMap;
+  menuLoginRequired: MenuLoginMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;
@@ -357,6 +371,8 @@ export interface PublicSiteConfig {
   announcementEnabled: boolean;
   announcementText: string;
   featureAccess: FeatureAccessMap;
+  featureLoginRequired: FeatureLoginMap;
+  menuLoginRequired: MenuLoginMap;
   premiumPackages: PremiumPackage[];
   paymentContactNote: string;
   paymentContactUrl: string;

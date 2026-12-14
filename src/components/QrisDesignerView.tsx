@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { FeatureKey, QrEyeStyle, QrModuleStyle } from '../types/barcode';
+import type { FeatureAccessDecision } from '../utils/featureAccess';
 import { detectAndCloneFromImage } from '../utils/codeDetector';
 import {
   buildQrisCardSvgString,
@@ -43,6 +44,7 @@ interface QrisDesignerViewProps {
   initialQris: QrisParsedData | null;
   onQrisLoaded: (parsed: QrisParsedData | null) => void;
   hasFeature: (key: FeatureKey) => boolean;
+  getFeatureDecision?: (key: FeatureKey) => FeatureAccessDecision;
   onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -96,10 +98,16 @@ export function QrisDesignerView({
   initialQris,
   onQrisLoaded,
   hasFeature,
+  getFeatureDecision,
   onRequirePremium,
   onNotify,
 }: QrisDesignerViewProps) {
   const canQrisDesigner = hasFeature('qris_designer');
+  const qrisDecision: FeatureAccessDecision = getFeatureDecision
+    ? getFeatureDecision('qris_designer')
+    : canQrisDesigner
+      ? 'allowed'
+      : 'premium_required';
   const canQrisExport = hasFeature('qris_export');
   const cameraMountId = 'gariskode-qris-camera-region';
   const fileDecoderMountId = 'gariskode-qris-file-decoder';
@@ -565,10 +573,16 @@ export function QrisDesignerView({
       {!canQrisDesigner ? (
         <div className="ui-panel rounded-2xl p-6 sm:p-10 text-center max-w-2xl mx-auto space-y-4 animate-fade-in">
           <div className="w-14 h-14 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center mx-auto">
-            <Crown className="w-7 h-7" aria-hidden="true" />
+            {qrisDecision === 'login_required' ? (
+              <Lock className="w-7 h-7" aria-hidden="true" />
+            ) : (
+              <Crown className="w-7 h-7" aria-hidden="true" />
+            )}
           </div>
           <h2 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)]">
-            Studio Desain QRIS Modern Khusus Paket Premium
+            {qrisDecision === 'login_required'
+              ? 'Studio Desain QRIS Modern Memerlukan Login Akun'
+              : 'Studio Desain QRIS Modern Khusus Paket Premium'}
           </h2>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed max-w-lg mx-auto">
             Pindai QRIS kasir Anda untuk mengekstrak Nama Toko &amp; NMID asli secara aman, lalu ubah tampilan kartu standee menjadi lebih modern, berlogo toko, dan siap cetak A5/A6/Thermal.
@@ -578,8 +592,17 @@ export function QrisDesignerView({
             onClick={() => onRequirePremium('qris_designer')}
             className="btn h-11 min-h-0 px-5 text-sm rounded-xl ui-btn ui-btn-primary"
           >
-            <Crown className="w-4 h-4" aria-hidden="true" />
-            <span>Lihat Paket Premium</span>
+            {qrisDecision === 'login_required' ? (
+              <>
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <span>Masuk / Daftar Gratis</span>
+              </>
+            ) : (
+              <>
+                <Crown className="w-4 h-4" aria-hidden="true" />
+                <span>Lihat Paket Premium</span>
+              </>
+            )}
           </button>
         </div>
       ) : !qrisData ? (

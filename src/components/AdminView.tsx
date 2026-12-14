@@ -8,6 +8,8 @@ import {
   ExternalLink,
   Globe,
   KeyRound,
+  Lock,
+  LogIn,
   Megaphone,
   Plus,
   RefreshCw,
@@ -22,10 +24,16 @@ import {
 } from 'lucide-react';
 import {
   ALL_FREE_FEATURE_ACCESS,
+  ALL_GUEST_FEATURE_LOGIN,
   ALL_PREMIUM_FEATURE_ACCESS,
+  ALL_PUBLIC_MENU_LOGIN,
+  ALL_REQUIRED_FEATURE_LOGIN,
+  ALL_REQUIRED_MENU_LOGIN,
   buildPerksFromIncludedFeatures,
   cloneDefaultPremiumPackages,
   DEFAULT_FEATURE_ACCESS,
+  DEFAULT_FEATURE_LOGIN_REQUIRED,
+  DEFAULT_MENU_LOGIN_REQUIRED,
   DEFAULT_PAYMENT_CONTACT_NOTE,
   FEATURE_CATALOG,
   FEATURE_GROUPS,
@@ -33,6 +41,8 @@ import {
   formatPriceIdr,
   getPackageBadgeLabels,
   getPremiumFeatureKeys,
+  MENU_ACCESS_CATALOG,
+  type ConfigurableMenuKey,
   type DurationUnit,
   type FeatureAccessMode,
   type FeatureKey,
@@ -93,6 +103,8 @@ const EMPTY_SETTINGS: SiteSettings = {
   announcementEnabled: false,
   announcementText: '',
   featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+  featureLoginRequired: { ...DEFAULT_FEATURE_LOGIN_REQUIRED },
+  menuLoginRequired: { ...DEFAULT_MENU_LOGIN_REQUIRED },
   premiumPackages: cloneDefaultPremiumPackages(),
   paymentContactNote: DEFAULT_PAYMENT_CONTACT_NOTE,
   paymentContactUrl: '',
@@ -190,11 +202,21 @@ export function AdminView({
         ...DEFAULT_FEATURE_ACCESS,
         ...(data.settings.featureAccess || {}),
       };
+      const mergedFeatureLogin = {
+        ...DEFAULT_FEATURE_LOGIN_REQUIRED,
+        ...(data.settings.featureLoginRequired || {}),
+      };
+      const mergedMenuLogin = {
+        ...DEFAULT_MENU_LOGIN_REQUIRED,
+        ...(data.settings.menuLoginRequired || {}),
+      };
       const defaultKeys = getPremiumFeatureKeys(mergedAccess);
       setSettings({
         ...EMPTY_SETTINGS,
         ...data.settings,
         featureAccess: mergedAccess,
+        featureLoginRequired: mergedFeatureLogin,
+        menuLoginRequired: mergedMenuLogin,
         premiumPackages: Array.isArray(data.settings.premiumPackages)
           ? data.settings.premiumPackages.map((pkg) => ({
               ...pkg,
@@ -431,6 +453,33 @@ export function AdminView({
         ...prev.featureAccess,
         [key]: mode,
       },
+      featureLoginRequired:
+        mode === 'premium'
+          ? {
+              ...prev.featureLoginRequired,
+              [key]: true,
+            }
+          : prev.featureLoginRequired,
+    }));
+  };
+
+  const setFeatureLoginRequired = (key: FeatureKey, required: boolean) => {
+    setSettings((prev) => ({
+      ...prev,
+      featureLoginRequired: {
+        ...prev.featureLoginRequired,
+        [key]: required,
+      },
+    }));
+  };
+
+  const setMenuLoginRequired = (key: ConfigurableMenuKey, required: boolean) => {
+    setSettings((prev) => ({
+      ...prev,
+      menuLoginRequired: {
+        ...prev.menuLoginRequired,
+        [key]: required,
+      },
     }));
   };
 
@@ -535,15 +584,24 @@ export function AdminView({
   const featureCounts = useMemo(() => {
     let free = 0;
     let premium = 0;
+    let loginRequired = 0;
     for (const def of FEATURE_CATALOG) {
-      if (settings.featureAccess[def.key] === 'premium') {
+      const isPrem = settings.featureAccess[def.key] === 'premium';
+      if (isPrem) {
         premium += 1;
+        loginRequired += 1;
       } else {
         free += 1;
+        if (settings.featureLoginRequired?.[def.key]) {
+          loginRequired += 1;
+        }
       }
     }
-    return { free, premium };
-  }, [settings.featureAccess]);
+    const menuRequired = MENU_ACCESS_CATALOG.filter(
+      (menu) => Boolean(settings.menuLoginRequired?.[menu.key])
+    ).length;
+    return { free, premium, loginRequired, menuRequired };
+  }, [settings.featureAccess, settings.featureLoginRequired, settings.menuLoginRequired]);
 
   const headPreview = useMemo(() => {
     const lines: string[] = [
@@ -680,16 +738,16 @@ export function AdminView({
       )}
 
       {/* Segmented Section Tabs */}
-      <div className="ui-well p-1.5 rounded-2xl flex flex-wrap gap-1 mb-6">
+      <div className="ui-well p-1.5 rounded-2xl flex items-center gap-1.5 overflow-x-auto md:flex-wrap mb-6">
         {(
           [
-            { id: 'plans', label: 'Paket & Akses Fitur', Icon: Crown },
+            { id: 'plans', label: 'Paket & Fitur', Icon: Crown },
             { id: 'vouchers', label: 'Voucher Promo', Icon: Ticket },
             { id: 'api', label: 'Pengaturan API', Icon: Code2 },
-            { id: 'users', label: 'Pengguna & Masa Aktif', Icon: Users },
+            { id: 'users', label: 'Pengguna', Icon: Users },
             { id: 'adsense', label: 'AdSense & ads.txt', Icon: Megaphone },
-            { id: 'search', label: 'Search Console & Analytics', Icon: SearchCheck },
-            { id: 'seo', label: 'SEO, Domain & Pengumuman', Icon: Globe },
+            { id: 'search', label: 'Analytics & GSC', Icon: SearchCheck },
+            { id: 'seo', label: 'SEO & Domain', Icon: Globe },
           ] as const
         ).map(({ id, label, Icon }) => {
           const active = activeTab === id;
@@ -698,7 +756,7 @@ export function AdminView({
               key={id}
               type="button"
               onClick={() => setActiveTab(id)}
-              className={`flex-1 min-w-[155px] flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
+              className={`shrink-0 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                 active
                   ? 'ui-mode-active'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--accent-soft)]/50'
@@ -727,15 +785,119 @@ export function AdminView({
 
           {activeTab === 'plans' && (
             <div className="space-y-8">
-              {/* Feature Access Matrix */}
-              <div className="space-y-4">
+              {/* Menu Login Access Matrix */}
+              <div className="space-y-3.5">
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                   <div>
                     <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
-                      Pengaturan Fitur Free vs Premium
+                      Kontrol Login Menu Navigasi
                     </h2>
                     <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5 tabular-nums">
-                      Atur setiap fitur agar bebas dipakai semua orang (Free) atau khusus pelanggan aktif (Premium) · Saat ini: {featureCounts.free} Free · {featureCounts.premium} Premium.
+                      Tentukan menu mana yang bebas dibuka langsung (Tanpa Login) atau mewajibkan akun login terlebih dahulu · {featureCounts.menuRequired} dari {MENU_ACCESS_CATALOG.length} menu Wajib Login.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          menuLoginRequired: { ...ALL_PUBLIC_MENU_LOGIN },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
+                    >
+                      Semua Tanpa Login
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          menuLoginRequired: { ...ALL_REQUIRED_MENU_LOGIN },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
+                    >
+                      Semua Wajib Login
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          menuLoginRequired: { ...DEFAULT_MENU_LOGIN_REQUIRED },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
+                    >
+                      Reset Default
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border ui-divider rounded-2xl divide-y ui-divider overflow-hidden">
+                  {MENU_ACCESS_CATALOG.map((menu) => {
+                    const requiresLogin = Boolean(settings.menuLoginRequired?.[menu.key]);
+                    return (
+                      <div
+                        key={menu.key}
+                        className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--accent-soft)]/20 transition-colors"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
+                            {menu.label}
+                          </div>
+                          <p className="text-[11px] sm:text-xs text-[var(--text-muted)] mt-0.5">
+                            {menu.description}
+                          </p>
+                        </div>
+
+                        <div
+                          role="group"
+                          aria-label={`Syarat login ${menu.label}`}
+                          className="ui-well inline-flex p-1 rounded-xl shrink-0 self-start sm:self-center"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setMenuLoginRequired(menu.key, false)}
+                            className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                              !requiresLogin
+                                ? 'ui-seg-active'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            Tanpa Login
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMenuLoginRequired(menu.key, true)}
+                            className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                              requiresLogin
+                                ? 'ui-mode-active'
+                                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <LogIn className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Wajib Login</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Feature Access Matrix */}
+              <div className="pt-7 border-t ui-divider space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-[var(--text-primary)]">
+                      Pengaturan Fitur: Free / Premium &amp; Syarat Login
+                    </h2>
+                    <p className="text-xs sm:text-sm text-[var(--text-muted)] mt-0.5 tabular-nums">
+                      Atur paket fitur (Free / Premium) sekaligus apakah fitur Free boleh dipakai tamu (Tanpa Login) atau harus masuk akun · {featureCounts.free} Free · {featureCounts.premium} Premium · {featureCounts.loginRequired} Wajib Login.
                     </p>
                   </div>
 
@@ -748,7 +910,7 @@ export function AdminView({
                           featureAccess: { ...ALL_FREE_FEATURE_ACCESS },
                         }))
                       }
-                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
                     >
                       Semua Free
                     </button>
@@ -758,9 +920,10 @@ export function AdminView({
                         setSettings((prev) => ({
                           ...prev,
                           featureAccess: { ...ALL_PREMIUM_FEATURE_ACCESS },
+                          featureLoginRequired: { ...ALL_REQUIRED_FEATURE_LOGIN },
                         }))
                       }
-                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
                     >
                       Semua Premium
                     </button>
@@ -770,17 +933,42 @@ export function AdminView({
                         setSettings((prev) => ({
                           ...prev,
                           featureAccess: { ...DEFAULT_FEATURE_ACCESS },
+                          featureLoginRequired: { ...DEFAULT_FEATURE_LOGIN_REQUIRED },
                         }))
                       }
-                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary"
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
                     >
                       Preset Standar Pro
                     </button>
                     <button
                       type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          featureLoginRequired: { ...ALL_GUEST_FEATURE_LOGIN },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
+                    >
+                      Semua Tanpa Login
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSettings((prev) => ({
+                          ...prev,
+                          featureLoginRequired: { ...ALL_REQUIRED_FEATURE_LOGIN },
+                        }))
+                      }
+                      className="btn btn-xs h-9 min-h-0 px-3 text-xs rounded-xl ui-btn ui-btn-secondary whitespace-nowrap shrink-0"
+                    >
+                      Semua Wajib Login
+                    </button>
+                    <button
+                      type="button"
                       disabled={saving}
                       onClick={() => void handleSave()}
-                      className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary"
+                      className="btn btn-xs h-9 min-h-0 px-3.5 text-xs rounded-xl ui-btn ui-btn-primary whitespace-nowrap shrink-0"
                     >
                       <Save className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>{saving ? 'Menyimpan...' : 'Simpan Pengaturan'}</span>
@@ -798,7 +986,7 @@ export function AdminView({
                     type="text"
                     value={featureFilter}
                     onChange={(e) => setFeatureFilter(e.target.value)}
-                    placeholder="Cari fitur (mis. PNG, SVG, PDF, Cetak, QRIS, Analitik, API Key)..."
+                    placeholder="Cari fitur (mis. Thermal, PNG, SVG, PDF, QRIS, Analitik, API)..."
                     className="w-full pl-10 pr-3.5 py-2 text-xs sm:text-sm rounded-xl ui-input"
                   />
                 </div>
@@ -835,10 +1023,14 @@ export function AdminView({
                           {groupItems.map((def) => {
                             const mode = settings.featureAccess[def.key] ?? def.defaultAccess;
                             const isPremiumFeature = mode === 'premium';
+                            const loginRequired = isPremiumFeature
+                              ? true
+                              : Boolean(settings.featureLoginRequired?.[def.key]);
+
                             return (
                               <div
                                 key={def.key}
-                                className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--accent-soft)]/20 transition-colors"
+                                className="px-4 py-3 flex flex-col xl:flex-row xl:items-center justify-between gap-3 hover:bg-[var(--accent-soft)]/20 transition-colors"
                               >
                                 <div className="min-w-0">
                                   <div className="text-xs sm:text-sm font-semibold text-[var(--text-primary)]">
@@ -849,34 +1041,88 @@ export function AdminView({
                                   </p>
                                 </div>
 
-                                <div
-                                  role="group"
-                                  aria-label={`Status akses ${def.label}`}
-                                  className="ui-well inline-flex p-1 rounded-xl shrink-0 self-start sm:self-center"
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() => setFeatureMode(def.key, 'free')}
-                                    className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                                      !isPremiumFeature
-                                        ? 'ui-seg-active'
-                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                                    }`}
+                                <div className="flex flex-wrap items-center gap-2 shrink-0 self-start xl:self-center">
+                                  {/* Login Required Switch */}
+                                  <div
+                                    role="group"
+                                    aria-label={`Syarat login ${def.label}`}
+                                    className="ui-well inline-flex p-1 rounded-xl shrink-0"
                                   >
-                                    Free
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setFeatureMode(def.key, 'premium')}
-                                    className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 ${
-                                      isPremiumFeature
-                                        ? 'ui-mode-active'
-                                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                                    }`}
+                                    <button
+                                      type="button"
+                                      disabled={isPremiumFeature}
+                                      onClick={() => setFeatureLoginRequired(def.key, false)}
+                                      title={
+                                        isPremiumFeature
+                                          ? 'Fitur Premium otomatis mewajibkan login akun'
+                                          : 'Dapat digunakan tanpa login'
+                                      }
+                                      className={`min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                                        isPremiumFeature
+                                          ? 'opacity-45 cursor-not-allowed text-[var(--text-muted)]'
+                                          : !loginRequired
+                                            ? 'ui-seg-active cursor-pointer'
+                                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer'
+                                      }`}
+                                    >
+                                      Tanpa Login
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isPremiumFeature}
+                                      onClick={() => setFeatureLoginRequired(def.key, true)}
+                                      title={
+                                        isPremiumFeature
+                                          ? 'Fitur Premium otomatis mewajibkan login akun'
+                                          : 'Pengguna harus login terlebih dahulu'
+                                      }
+                                      className={`min-h-[32px] px-2.5 py-1 text-xs font-semibold rounded-lg transition-all inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                                        isPremiumFeature
+                                          ? 'ui-seg-active opacity-80 cursor-not-allowed'
+                                          : loginRequired
+                                            ? 'ui-seg-active cursor-pointer'
+                                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer'
+                                      }`}
+                                    >
+                                      {isPremiumFeature ? (
+                                        <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      ) : (
+                                        <LogIn className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      )}
+                                      <span>Wajib Login</span>
+                                    </button>
+                                  </div>
+
+                                  {/* Free vs Premium Switch */}
+                                  <div
+                                    role="group"
+                                    aria-label={`Status akses ${def.label}`}
+                                    className="ui-well inline-flex p-1 rounded-xl shrink-0"
                                   >
-                                    <Crown className="w-3 h-3" aria-hidden="true" />
-                                    <span>Premium</span>
-                                  </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setFeatureMode(def.key, 'free')}
+                                      className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                                        !isPremiumFeature
+                                          ? 'ui-seg-active'
+                                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                      }`}
+                                    >
+                                      Free
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setFeatureMode(def.key, 'premium')}
+                                      className={`min-h-[32px] px-3 py-1 text-xs font-semibold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                                        isPremiumFeature
+                                          ? 'ui-mode-active'
+                                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                      }`}
+                                    >
+                                      <Crown className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                      <span>Premium</span>
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             );

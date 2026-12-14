@@ -7,6 +7,8 @@ import {
   resolveEffectiveUserPlan,
   sanitizeDurationUnit,
   sanitizeFeatureAccessMap,
+  sanitizeFeatureLoginMap,
+  sanitizeMenuLoginMap,
   sanitizePremiumPackages,
   type PlanTier,
 } from './server/planHelpers.ts';
@@ -1820,6 +1822,8 @@ async function loadSiteSettings(env: WorkerEnv): Promise<SiteSettingsRecord> {
       ...DEFAULT_SITE_SETTINGS,
       ...parsed,
       featureAccess,
+      featureLoginRequired: sanitizeFeatureLoginMap(parsed.featureLoginRequired),
+      menuLoginRequired: sanitizeMenuLoginMap(parsed.menuLoginRequired),
       premiumPackages: sanitizePremiumPackages(parsed.premiumPackages, featureAccess),
       updatedBy: rows[0].updated_by ?? parsed.updatedBy ?? null,
       updatedAt: rows[0].updated_at ?? parsed.updatedAt ?? DEFAULT_SITE_SETTINGS.updatedAt,
@@ -2830,6 +2834,15 @@ export default {
                 403
               );
             }
+          } else if (settings.featureLoginRequired.qr_pdf_upload && !sessionUser) {
+            return jsonResponse(
+              {
+                error: 'Silakan masuk akun terlebih dahulu untuk mengunggah dokumen PDF.',
+                code: 'LOGIN_REQUIRED',
+                featureKey: 'qr_pdf_upload',
+              },
+              401
+            );
           }
 
           const rawNameHeader = request.headers.get('x-file-name') || 'dokumen.pdf';

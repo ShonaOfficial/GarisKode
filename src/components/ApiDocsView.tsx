@@ -16,11 +16,13 @@ import {
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Zap,
 } from 'lucide-react';
 import type { AuthUser, FeatureKey, PublicSiteConfig } from '../types/barcode';
+import type { FeatureAccessDecision } from '../utils/featureAccess';
 import { useApiKeys, type UserApiKeyItem } from '../hooks/useApiKeys';
 
 interface ApiDocsViewProps {
@@ -29,6 +31,7 @@ interface ApiDocsViewProps {
   canonicalOrigin?: string;
   siteConfig?: PublicSiteConfig;
   hasFeature?: (key: FeatureKey) => boolean;
+  getFeatureDecision?: (key: FeatureKey) => FeatureAccessDecision;
   onRequirePremium?: (key: FeatureKey) => void;
   onOpenAccountModal: () => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
@@ -74,10 +77,17 @@ export function ApiDocsView({
   canonicalOrigin,
   siteConfig,
   hasFeature,
+  getFeatureDecision,
   onRequirePremium,
   onOpenAccountModal,
   onNotify,
 }: ApiDocsViewProps) {
+  const canApiDocsPlayground = hasFeature ? hasFeature('api_docs_playground') : true;
+  const apiDocsDecision: FeatureAccessDecision = getFeatureDecision
+    ? getFeatureDecision('api_docs_playground')
+    : canApiDocsPlayground
+      ? 'allowed'
+      : 'premium_required';
   const canPersonalApiKey = hasFeature ? hasFeature('api_personal_key') : true;
   const { keys, limits, loading: loadingKeys, refreshKeys, createKey, revokeKey, revealKey } =
     useApiKeys(user);
@@ -486,6 +496,60 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
   }, [apiOrigin, apiPublicEnabled, freshSecretKey, safeQrSample, sampleKeyPlaceholder, sheetSep]);
 
   const totalUserRequests = keys.reduce((sum, item) => sum + item.requestCount, 0);
+
+  if (isAuthLoading) {
+    return (
+      <section className="max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-7 space-y-6 animate-pulse">
+        <div className="ui-panel rounded-2xl p-6 space-y-3">
+          <div className="h-4 w-48 rounded bg-[var(--well-bg)]" />
+          <div className="h-7 w-80 max-w-full rounded bg-[var(--well-bg)]" />
+          <div className="h-4 w-full max-w-xl rounded bg-[var(--well-bg)]" />
+        </div>
+        <div className="ui-panel rounded-2xl h-72 bg-[var(--well-bg)]/50" />
+      </section>
+    );
+  }
+
+  if (!canApiDocsPlayground) {
+    return (
+      <section className="max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 py-8 sm:py-12">
+        <div className="ui-panel rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <h1 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)]">
+            {apiDocsDecision === 'login_required'
+              ? 'Dokumentasi & Playground API memerlukan login akun'
+              : 'Dokumentasi & Playground API khusus paket Premium'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+            {apiDocsDecision === 'login_required'
+              ? 'Masuk atau daftar akun gratis untuk mengakses dokumentasi endpoint REST API, formula Excel/Google Sheets, dan API Key.'
+              : 'Aktifkan paket Premium untuk mengakses dokumentasi lengkap REST API, playground uji endpoint, dan kunci API.'}
+          </p>
+          {onRequirePremium && (
+            <button
+              type="button"
+              onClick={() => onRequirePremium('api_docs_playground')}
+              className="btn btn-sm h-10 min-h-0 px-5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+            >
+              {apiDocsDecision === 'login_required' ? (
+                <>
+                  <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Masuk / Daftar Gratis</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Buka Paket Premium</span>
+                </>
+              )}
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="max-w-[1360px] mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-7 space-y-6">

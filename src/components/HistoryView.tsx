@@ -6,9 +6,11 @@ import {
   Image as ImageIcon,
   Lock,
   Search,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { SYMBOLOGIES } from '../data/barcodePresets';
+import type { FeatureAccessDecision } from '../utils/featureAccess';
 import type {
   BarcodeConfig,
   BarcodeFormat,
@@ -27,7 +29,9 @@ interface HistoryViewProps {
   onRemoveItem: (id: string) => void;
   onClearAll: () => void;
   onGoToStudio: () => void;
+  isAuthLoading?: boolean;
   hasFeature: (key: FeatureKey) => boolean;
+  getFeatureDecision?: (key: FeatureKey) => FeatureAccessDecision;
   onRequirePremium: (key: FeatureKey) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
@@ -52,12 +56,20 @@ export function HistoryView({
   onRemoveItem,
   onClearAll,
   onGoToStudio,
+  isAuthLoading = false,
   hasFeature,
+  getFeatureDecision,
   onRequirePremium,
   onNotify,
 }: HistoryViewProps) {
   const [query, setQuery] = useState('');
   const [formatFilter, setFormatFilter] = useState<'ALL' | BarcodeFormat>('ALL');
+  const canHistoryWorkspace = hasFeature('history_workspace');
+  const historyDecision: FeatureAccessDecision = getFeatureDecision
+    ? getFeatureDecision('history_workspace')
+    : canHistoryWorkspace
+      ? 'allowed'
+      : 'premium_required';
   const canExportPng = hasFeature('export_png');
   const canExportSvg = hasFeature('export_svg');
   const effectivePngScale: PngScale =
@@ -75,6 +87,58 @@ export function HistoryView({
       );
     });
   }, [items, query, formatFilter]);
+
+  if (isAuthLoading) {
+    return (
+      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 md:pb-10 space-y-5 animate-pulse">
+        <div className="h-7 w-60 rounded-xl bg-[var(--well-bg)]" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="ui-panel rounded-2xl h-48 bg-[var(--well-bg)]/50" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (!canHistoryWorkspace) {
+    return (
+      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-24 md:pb-12">
+        <div className="ui-panel rounded-2xl p-6 sm:p-8 max-w-xl mx-auto text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[var(--accent-soft)] text-[var(--accent-readable)] inline-flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" aria-hidden="true" />
+          </div>
+          <h1 className="font-display text-lg sm:text-xl font-bold text-[var(--text-primary)]">
+            {historyDecision === 'login_required'
+              ? 'Halaman Riwayat memerlukan login akun'
+              : 'Halaman Riwayat khusus paket Premium'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed">
+            {historyDecision === 'login_required'
+              ? 'Masuk atau daftar akun gratis untuk membuka daftar preset barcode & QR Code tersimpan Anda.'
+              : 'Aktifkan paket Premium untuk mengakses riwayat desain tersimpan dan sinkronisasi lintas perangkat.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => onRequirePremium('history_workspace')}
+            className="btn btn-sm h-10 min-h-0 px-5 text-xs sm:text-sm rounded-xl ui-btn ui-btn-primary"
+          >
+            {historyDecision === 'login_required' ? (
+              <>
+                <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Masuk / Daftar Gratis</span>
+              </>
+            ) : (
+              <>
+                <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Buka Paket Premium</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-24 md:pb-10">

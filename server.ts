@@ -1363,6 +1363,13 @@ app.post(
           });
           return;
         }
+      } else if (settings.featureLoginRequired.qr_pdf_upload && !sessionUser) {
+        res.status(401).json({
+          error: 'Silakan masuk akun terlebih dahulu untuk mengunggah dokumen PDF.',
+          code: 'LOGIN_REQUIRED',
+          featureKey: 'qr_pdf_upload',
+        });
+        return;
       }
 
       const rawNameHeader = req.get('x-file-name') || 'dokumen.pdf';

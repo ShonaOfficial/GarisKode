@@ -4,6 +4,7 @@ import { getEncodedValue, renderBarcodeToPngDataUrl } from './barcodeEngine';
 
 export type LabelPrintPresetId =
   | 'a4-grid'
+  | 'thermal-40x25'
   | 'thermal-40x30'
   | 'thermal-50x30'
   | 'thermal-58x40'
@@ -41,6 +42,17 @@ export const LABEL_PRINT_PRESETS: LabelPrintPresetSpec[] = [
     sizeLabel: '210 × 297 mm',
     category: 'a4',
     description: '2 / 3 / 4 kolom dengan garis bantu potong',
+  },
+  {
+    id: 'thermal-40x25',
+    name: 'Thermal Roll 40 × 25 mm',
+    shortName: 'Thermal 40×25',
+    sizeLabel: '40 × 25 mm',
+    category: 'thermal',
+    description: 'Stiker barcode mini harga & SKU ringkas',
+    pageWidthMm: 40,
+    pageHeightMm: 25,
+    padMm: 1.8,
   },
   {
     id: 'thermal-40x30',
@@ -217,7 +229,7 @@ export async function generateSingleDesignPdfBlob(
 /**
  * Generates a print-ready PDF Blob supporting:
  * - A4 Grid (2/3/4 columns)
- * - Exact-mm Thermal Roll Printers (40x30, 50x30, 58x40, 100x150 mm — 1 label per page)
+ * - Exact-mm Thermal Roll Printers (40x25, 40x30, 50x30, 58x40, 100x150 mm — 1 label per page)
  * - Tom & Jerry A4 Sticker Sheets (No. 103 & No. 121)
  */
 export async function generateStickerSheetPdfBlob(
