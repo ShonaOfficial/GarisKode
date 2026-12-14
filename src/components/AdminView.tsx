@@ -50,6 +50,7 @@ import {
   type PremiumPackage,
 } from '../../server/planHelpers';
 import type {
+  AdminSectionTab,
   AdminUserSummary,
   PublicSiteConfig,
   RobotsMetaPolicy,
@@ -65,11 +66,11 @@ import { AdminVoucherPanel } from './AdminVoucherPanel';
 interface AdminViewProps {
   currentUserEmail: string;
   storageMode: StorageMode;
+  activeTab?: AdminSectionTab;
+  onChangeTab?: (tab: AdminSectionTab) => void;
   onPublicConfigUpdated: (config: PublicSiteConfig) => void;
   onNotify: (message: string, tone?: 'success' | 'error') => void;
 }
-
-type AdminSectionTab = 'plans' | 'vouchers' | 'api' | 'users' | 'adsense' | 'search' | 'seo';
 
 interface AdminApiKeyRow {
   id: string;
@@ -156,10 +157,17 @@ function extractGtmInput(raw: string): string {
 export function AdminView({
   currentUserEmail,
   storageMode,
+  activeTab: controlledTab,
+  onChangeTab,
   onPublicConfigUpdated,
   onNotify,
 }: AdminViewProps) {
-  const [activeTab, setActiveTab] = useState<AdminSectionTab>('plans');
+  const [internalTab, setInternalTab] = useState<AdminSectionTab>('plans');
+  const activeTab = controlledTab ?? internalTab;
+  const handleSelectTab = (tab: AdminSectionTab) => {
+    setInternalTab(tab);
+    onChangeTab?.(tab);
+  };
   const [settings, setSettings] = useState<SiteSettings>(EMPTY_SETTINGS);
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [loadingSettings, setLoadingSettings] = useState(true);
@@ -755,7 +763,7 @@ export function AdminView({
             <button
               key={id}
               type="button"
-              onClick={() => setActiveTab(id)}
+              onClick={() => handleSelectTab(id)}
               className={`shrink-0 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-[13px] font-semibold transition-all cursor-pointer whitespace-nowrap ${
                 active
                   ? 'ui-mode-active'

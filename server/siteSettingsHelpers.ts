@@ -560,14 +560,28 @@ export function buildRobotsTxtOutput(settings: SiteSettingsRecord, fallbackOrigi
 export function buildSitemapXmlOutput(settings: SiteSettingsRecord, fallbackOrigin: string): string {
   const origin = (settings.canonicalUrl || fallbackOrigin).replace(/\/$/, '');
   const lastmod = (settings.updatedAt || new Date().toISOString()).slice(0, 10);
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${escapeHtmlText(origin)}/</loc>
+  const publicRoutes = [
+    { path: '/', priority: '1.0' },
+    { path: '/studio', priority: '0.9' },
+    { path: '/qris', priority: '0.9' },
+    { path: '/pindai', priority: '0.8' },
+    { path: '/batch', priority: '0.8' },
+    { path: '/api-docs', priority: '0.8' },
+    { path: '/panduan', priority: '0.7' },
+  ];
+  const urlEntries = publicRoutes
+    .map(
+      (route) => `  <url>
+    <loc>${escapeHtmlText(origin + route.path)}</loc>
     <lastmod>${escapeHtmlText(lastmod)}</lastmod>
     <changefreq>weekly</changefreq>
-    <priority>1.0</priority>
-  </url>
+    <priority>${route.priority}</priority>
+  </url>`
+    )
+    .join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+${urlEntries}
 </urlset>
 `;
 }

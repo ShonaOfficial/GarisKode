@@ -81,12 +81,6 @@ export function useSiteConfig() {
     void refreshSiteConfig();
   }, [refreshSiteConfig]);
 
-  useEffect(() => {
-    if (siteConfig.siteTitle) {
-      document.title = siteConfig.siteTitle;
-    }
-  }, [siteConfig.siteTitle]);
-
   return {
     siteConfig,
     loaded,

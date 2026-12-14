@@ -29,6 +29,7 @@ import { useDynamicLinks } from './hooks/useDynamicLinks';
 import { useNotifications } from './hooks/useNotifications';
 import { useSiteConfig } from './hooks/useSiteConfig';
 import type {
+  AdminSectionTab,
   AppNotification,
   AppView,
   BarcodeConfig,
@@ -39,6 +40,12 @@ import type {
   PublicDynamicQrResolution,
   UiTheme,
 } from './types/barcode';
+import {
+  buildAppPath,
+  getRouteDocumentTitle,
+  normalizeAppPathname,
+  parseAppUrl,
+} from './utils/appRoutes';
 import type { RenderResult } from './utils/barcodeEngine';
 import { getFeatureAccessDecision, hasFeatureAccess } from './utils/featureAccess';
 import type { QrisParsedData } from './utils/qrisParser';
@@ -99,7 +106,12 @@ function inferNotificationMeta(
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<AppView>('studio');
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    typeof window !== 'undefined' ? parseAppUrl(window.location.pathname).view : 'studio'
+  );
+  const [adminTab, setAdminTab] = useState<AdminSectionTab>(() =>
+    typeof window !== 'undefined' ? parseAppUrl(window.location.pathname).adminTab : 'plans'
+  );
   const [uiTheme, setUiTheme] = useState<UiTheme>(() => loadSavedTheme());
   const [config, setConfig] = useState<BarcodeConfig>(DEFAULT_BARCODE_CONFIG);
   const [pngScale, setPngScale] = useState<PngScale>(2);
@@ -191,12 +203,82 @@ export default function App() {
     refreshNotifications,
   } = useNotifications(auth.user);
 
+  const navigateToView = useCallback(
+    (
+      view: AppView,
+      options?: {
+        adminTab?: AdminSectionTab;
+        replace?: boolean;
+      }
+    ) => {
+      const nextAdminTab = options?.adminTab ?? adminTab;
+      setActiveView(view);
+      if (options?.adminTab) {
+        setAdminTab(options.adminTab);
+      }
+      if (typeof window !== 'undefined') {
+        const nextPath = buildAppPath(view, nextAdminTab);
+        const currentNormalized = normalizeAppPathname(window.location.pathname);
+        if (currentNormalized !== nextPath || window.location.search) {
+          const method = options?.replace ? 'replaceState' : 'pushState';
+          window.history[method]({ view, adminTab: nextAdminTab }, '', nextPath);
+        }
+        if (!options?.replace) {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+      }
+    },
+    [adminTab]
+  );
+
+  const handleChangeAdminTab = useCallback((nextTab: AdminSectionTab) => {
+    setActiveView('admin');
+    setAdminTab(nextTab);
+    if (typeof window !== 'undefined') {
+      const nextPath = buildAppPath('admin', nextTab);
+      if (normalizeAppPathname(window.location.pathname) !== nextPath) {
+        window.history.pushState({ view: 'admin', adminTab: nextTab }, '', nextPath);
+      }
+    }
+  }, []);
+
+  // Normalize unrecognized paths cleanly on first mount and support browser Back/Forward
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const initial = parseAppUrl(window.location.pathname);
+    if (!initial.recognized && !window.location.search) {
+      window.history.replaceState(
+        { view: 'studio', adminTab: 'plans' },
+        '',
+        '/studio'
+      );
+    }
+
+    const handlePopState = () => {
+      const parsed = parseAppUrl(window.location.pathname);
+      setActiveView(parsed.view);
+      setAdminTab(parsed.adminTab);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Update document title dynamically when route or siteTitle changes
+  useEffect(() => {
+    document.title = getRouteDocumentTitle(
+      activeView,
+      adminTab,
+      siteConfig.siteTitle,
+      typeof window !== 'undefined' ? window.location.pathname : '/'
+    );
+  }, [activeView, adminTab, siteConfig.siteTitle]);
+
   // Guard Admin view if session signs out or role changes
   useEffect(() => {
     if (activeView === 'admin' && !auth.isAuthLoading && auth.user?.role !== 'admin') {
-      setActiveView('studio');
+      navigateToView('studio', { replace: true });
     }
-  }, [activeView, auth.isAuthLoading, auth.user]);
+  }, [activeView, auth.isAuthLoading, auth.user, navigateToView]);
 
   // Initialize AdSense slot push safely when banner slot is enabled
   useEffect(() => {
@@ -326,25 +408,28 @@ export default function App() {
   const handleLoadInStudio = useCallback(
     (savedConfig: BarcodeConfig) => {
       setConfig({ ...DEFAULT_BARCODE_CONFIG, ...savedConfig });
-      setActiveView('studio');
+      navigateToView('studio');
       notify('Desain dimuat ke Studio.', 'success');
     },
-    [notify]
+    [navigateToView, notify]
   );
 
   const handleSelectSymbology = useCallback(
     (format: BarcodeFormat, sampleValue: string) => {
       setConfig((prev) => ({ ...prev, format, value: sampleValue }));
-      setActiveView('studio');
+      navigateToView('studio');
       notify(`Beralih ke simbologi ${format}.`, 'success');
     },
-    [notify]
+    [navigateToView, notify]
   );
 
-  const handleOpenBatchItemInStudio = useCallback((value: string) => {
-    setConfig((prev) => ({ ...prev, value }));
-    setActiveView('studio');
-  }, []);
+  const handleOpenBatchItemInStudio = useCallback(
+    (value: string) => {
+      setConfig((prev) => ({ ...prev, value }));
+      navigateToView('studio');
+    },
+    [navigateToView]
+  );
 
   const handleTestDynamicScan = useCallback(
     (slug: string) => {
@@ -363,19 +448,19 @@ export default function App() {
       }));
       setResolvedDynamicSlug(null);
       setResolvedDynamicLink(null);
-      setActiveView('studio');
+      navigateToView('studio');
       notify(`Mengelola QR Dinamis /${slug} di Studio.`, 'success');
     },
-    [notify]
+    [navigateToView, notify]
   );
 
   const handleApplyClonedConfig = useCallback(
     (clonedConfig: BarcodeConfig) => {
       setConfig({ ...DEFAULT_BARCODE_CONFIG, ...clonedConfig });
-      setActiveView('studio');
+      navigateToView('studio');
       notify('Hasil kloning 100% dimuat sama persis ke Studio.', 'success');
     },
-    [notify]
+    [navigateToView, notify]
   );
 
   const handleUseScannedInStudio = useCallback(
@@ -386,27 +471,27 @@ export default function App() {
         qrMode: 'static',
         value,
       }));
-      setActiveView('studio');
+      navigateToView('studio');
       notify('Hasil pindai dimuat ke Studio.', 'success');
     },
-    [notify]
+    [navigateToView, notify]
   );
 
   const handleOpenScannerTest = useCallback(() => {
     setAutoTestScanner(true);
-    setActiveView('scanner');
-  }, []);
+    navigateToView('scanner');
+  }, [navigateToView]);
 
   const handleOpenQrisDesigner = useCallback(
     (parsedQris: QrisParsedData) => {
       setActiveQrisData(parsedQris);
-      setActiveView('qris');
+      navigateToView('qris');
       notify(
         `QRIS ${parsedQris.merchantName} siap didesain ulang dengan tampilan modern.`,
         'success'
       );
     },
-    [notify]
+    [navigateToView, notify]
   );
 
   const handleStartGoogleLogin = useCallback(() => {
@@ -452,7 +537,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col text-[var(--text-primary)] overflow-x-clip">
       <TopBar
         activeView={activeView}
-        onChangeView={setActiveView}
+        onChangeView={navigateToView}
         uiTheme={uiTheme}
         onChangeTheme={setUiTheme}
         historyCount={historyItems.length}
@@ -542,7 +627,7 @@ export default function App() {
                     {activeView !== 'studio' && !siteConfig.menuLoginRequired?.studio && (
                       <button
                         type="button"
-                        onClick={() => setActiveView('studio')}
+                        onClick={() => navigateToView('studio')}
                         className="btn btn-sm h-10 min-h-0 px-4 text-xs sm:text-sm rounded-xl ui-btn ui-btn-secondary"
                       >
                         Kembali ke Studio
@@ -613,7 +698,7 @@ export default function App() {
                 <BatchView
                   baseConfig={config}
                   pngScale={pngScale}
-                  onEditStyleInStudio={() => setActiveView('studio')}
+                  onEditStyleInStudio={() => navigateToView('studio')}
                   onOpenItemInStudio={handleOpenBatchItemInStudio}
                   onOpenConfigInStudio={handleLoadInStudio}
                   hasFeature={hasFeature}
@@ -630,7 +715,7 @@ export default function App() {
                   onLoadInStudio={handleLoadInStudio}
                   onRemoveItem={removeItem}
                   onClearAll={clearAll}
-                  onGoToStudio={() => setActiveView('studio')}
+                  onGoToStudio={() => navigateToView('studio')}
                   isAuthLoading={auth.isAuthLoading}
                   hasFeature={hasFeature}
                   getFeatureDecision={getFeatureDecision}
@@ -674,7 +759,7 @@ export default function App() {
             canClaimAdmin={auth.canClaimAdmin}
             historyItems={historyItems}
             dynamicLinks={dynamicLinks}
-            onNavigate={setActiveView}
+            onNavigate={navigateToView}
             onEditDynamicSlug={handleEditDynamicInStudio}
             onOpenAccountModal={() => setAccountModalOpen(true)}
             onOpenPricingModal={handleOpenPricing}
@@ -715,6 +800,8 @@ export default function App() {
           <AdminView
             currentUserEmail={auth.user.email}
             storageMode={auth.storageMode}
+            activeTab={adminTab}
+            onChangeTab={handleChangeAdminTab}
             onPublicConfigUpdated={setSiteConfig}
             onNotify={notify}
           />
@@ -750,42 +837,42 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={() => setActiveView('studio')}
+              onClick={() => navigateToView('studio')}
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               Studio
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('qris')}
+              onClick={() => navigateToView('qris')}
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               Desain QRIS
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('scanner')}
+              onClick={() => navigateToView('scanner')}
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               Pindai
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('api')}
+              onClick={() => navigateToView('api')}
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               API
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('guide')}
+              onClick={() => navigateToView('guide')}
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               Panduan
             </button>
             <button
               type="button"
-              onClick={() => setActiveView('user-panel')}
+              onClick={() => navigateToView('user-panel')}
               className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
             >
               Panel User
@@ -793,7 +880,7 @@ export default function App() {
             {!auth.isAuthLoading && auth.user?.role === 'admin' && (
               <button
                 type="button"
-                onClick={() => setActiveView('admin')}
+                onClick={() => navigateToView('admin')}
                 className="font-semibold text-[var(--accent-readable)] hover:underline cursor-pointer"
               >
                 Panel Admin
@@ -806,7 +893,7 @@ export default function App() {
       {/* Smooth Floating Mobile Bottom Navigation Pill (collapses smoothly on scroll) */}
       <SmoothBottomNav
         activeView={activeView}
-        onChangeView={setActiveView}
+        onChangeView={navigateToView}
         user={auth.user}
         isAuthLoading={auth.isAuthLoading}
         menuLoginRequired={siteConfig.menuLoginRequired}
@@ -840,7 +927,7 @@ export default function App() {
         onStartGoogleLogin={handleStartGoogleLogin}
         onStartGoogleReset={handleStartGoogleReset}
         onClaimAdmin={auth.claimAdminAccess}
-        onOpenAdminPanel={() => setActiveView('admin')}
+        onOpenAdminPanel={() => navigateToView('admin')}
         onOpenPricingModal={handleOpenPricing}
         onUpdateProfileName={auth.updateProfileName}
         onRequestPasswordReset={auth.requestPasswordReset}

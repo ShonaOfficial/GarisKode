@@ -3221,7 +3221,7 @@ async function startServer() {
     app.use(async (req, res, next) => {
       if (
         req.method !== 'GET' ||
-        req.path.startsWith('/api') ||
+        req.path.startsWith('/api/') ||
         req.path.startsWith('/auth') ||
         req.path.startsWith('/@') ||
         req.path.startsWith('/src') ||

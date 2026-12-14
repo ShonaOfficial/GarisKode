@@ -24,6 +24,14 @@ export type AppView =
   | 'guide'
   | 'user-panel'
   | 'admin';
+export type AdminSectionTab =
+  | 'plans'
+  | 'vouchers'
+  | 'api'
+  | 'users'
+  | 'adsense'
+  | 'search'
+  | 'seo';
 export type UiTheme = 'dark-neon' | 'glass' | 'neumorph';
 export type QrErrorCorrection = 'L' | 'M' | 'Q' | 'H';
 export type QrModuleStyle = 'square' | 'rounded' | 'dots';

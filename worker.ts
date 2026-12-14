@@ -4792,7 +4792,22 @@ export default {
       return new Response('Static assets binding (ASSETS) not configured.', { status: 500 });
     }
 
-    const assetResp = await env.ASSETS.fetch(request);
+    let assetResp = await env.ASSETS.fetch(request);
+    if (
+      method === 'GET' &&
+      assetResp.status === 404 &&
+      !pathname.startsWith('/api/') &&
+      !pathname.startsWith('/auth/') &&
+      !pathname.includes('.')
+    ) {
+      assetResp = await env.ASSETS.fetch(
+        new Request(new URL('/index.html', request.url), {
+          method: 'GET',
+          headers: request.headers,
+        })
+      );
+    }
+
     const contentType = assetResp.headers.get('content-type') || '';
     if (method === 'GET' && contentType.includes('text/html')) {
       const settings = await loadSiteSettings(env);
@@ -4800,7 +4815,10 @@ export default {
       const injectedHtml = applySiteSettingsToHtml(rawHtml, settings);
       const headers = new Headers(assetResp.headers);
       headers.delete('content-length');
-      return new Response(injectedHtml, { status: assetResp.status, headers });
+      return new Response(injectedHtml, {
+        status: assetResp.status === 404 ? 200 : assetResp.status,
+        headers,
+      });
     }
 
     return assetResp;
