@@ -26,6 +26,7 @@ import {
   CodeApiValidationError,
   checkCodeApiRateLimit,
   parseBarcodeQueryParams,
+  parseQrJsonBody,
   parseQrQueryParams,
   renderBarcodeApi,
   renderQrCodeApi,
@@ -1269,7 +1270,7 @@ function mapWorkerApiKeyDto(row: WorkerD1ApiKeyRow) {
 function buildPublicCodeApiHeaders(extra?: Record<string, string>): Headers {
   const headers = new Headers(extra);
   headers.set('Access-Control-Allow-Origin', '*');
-  headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  headers.set('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
   headers.set('Access-Control-Allow-Headers', 'X-API-Key, Authorization, Content-Type');
   headers.set(
     'Access-Control-Expose-Headers',
@@ -1413,10 +1414,31 @@ async function handleWorkerCodeRender(
       effectiveParams.set('format', forcedFormat);
     }
 
-    const rendered =
-      kind === 'qr'
-        ? await renderQrCodeApi(parseQrQueryParams(effectiveParams, maxQrSize))
-        : await renderBarcodeApi(parseBarcodeQueryParams(effectiveParams, maxBarcodeHeight));
+    let rendered;
+    if (kind === 'qr') {
+      if (request.method === 'POST') {
+        const rawBody = await request.text();
+        if (rawBody.length > 524_288) {
+          throw new CodeApiValidationError('Ukuran body JSON maksimal 512 KB.', 413);
+        }
+        let parsedBody: Record<string, unknown> = {};
+        if (rawBody.trim()) {
+          try {
+            const val = JSON.parse(rawBody);
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+              parsedBody = val as Record<string, unknown>;
+            }
+          } catch {
+            throw new CodeApiValidationError('Format JSON permintaan tidak valid.');
+          }
+        }
+        rendered = await renderQrCodeApi(parseQrJsonBody(parsedBody, maxQrSize, forcedFormat));
+      } else {
+        rendered = await renderQrCodeApi(parseQrQueryParams(effectiveParams, maxQrSize));
+      }
+    } else {
+      rendered = await renderBarcodeApi(parseBarcodeQueryParams(effectiveParams, maxBarcodeHeight));
+    }
 
     headers.set('Content-Type', rendered.contentType);
     headers.set('X-Content-Type-Options', 'nosniff');
@@ -1431,7 +1453,10 @@ async function handleWorkerCodeRender(
     if (rendered.extension === 'svg') {
       const svgText = rendered.body as string;
       const svgLen = new TextEncoder().encode(svgText).byteLength;
-      headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+      headers.set(
+        'Content-Security-Policy',
+        "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+      );
       headers.set('Content-Length', String(svgLen));
       if (request.method === 'HEAD') {
         return new Response(null, { status: 200, headers });
@@ -1954,7 +1979,11 @@ export default {
         const headers = buildPublicCodeApiHeaders({ 'Access-Control-Max-Age': '86400' });
         return new Response(null, { status: 204, headers });
       }
-      if (method === 'GET' || method === 'HEAD') {
+      if (
+        method === 'GET' ||
+        method === 'HEAD' ||
+        (method === 'POST' && pathname.startsWith('/api/qr'))
+      ) {
         const kind: 'qr' | 'barcode' = pathname.startsWith('/api/qr') ? 'qr' : 'barcode';
         const forcedFormat: 'png' | 'svg' | undefined = pathname.endsWith('.png')
           ? 'png'

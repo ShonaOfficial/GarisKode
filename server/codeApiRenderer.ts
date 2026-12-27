@@ -1,5 +1,19 @@
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
+import {
+  QrLogoError,
+  VALID_LOGO_PRESETS,
+  VALID_LOGO_SHAPES,
+  buildLogoSvgOverlay,
+  compositeLogoOntoRgba,
+  decodeRasterLogoToRgba,
+  drawPresetLogoIconRgba,
+  fetchSafeExternalLogo,
+  parseLogoDataUrl,
+  type LoadedQrLogo,
+  type QrLogoPresetId,
+  type QrLogoShape,
+} from './qrLogoApiHelper.ts';
 
 export type CodeOutputFormat = 'png' | 'svg';
 export type QrEccLevel = 'L' | 'M' | 'Q' | 'H';
@@ -23,6 +37,16 @@ export interface QrRenderOptions {
   fg: string;
   bg: string;
   transparent: boolean;
+  logoUrl?: string;
+  logoPreset?: QrLogoPresetId;
+  logoDataUrl?: string;
+  logoSize: number;
+  logoShape: QrLogoShape;
+  logoBg: string;
+}
+
+export interface RenderQrDependencies {
+  assertHostSafe?: (hostname: string) => Promise<void>;
 }
 
 export interface BarcodeRenderOptions {
@@ -125,6 +149,24 @@ function clampInt(raw: string | null | undefined, fallback: number, min: number,
   return Math.max(min, Math.min(max, parsed));
 }
 
+function normalizeLogoShape(raw: string | null | undefined): QrLogoShape {
+  const clean = (raw || 'rounded').trim().toLowerCase() as QrLogoShape;
+  if (VALID_LOGO_SHAPES.has(clean)) return clean;
+  throw new CodeApiValidationError(
+    'Parameter "logoShape" harus salah satu dari rounded, circle, atau square.'
+  );
+}
+
+function normalizeLogoPreset(raw: string | null | undefined): QrLogoPresetId | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (clean === 'none') return undefined;
+  if (VALID_LOGO_PRESETS.has(clean as QrLogoPresetId)) return clean as QrLogoPresetId;
+  throw new CodeApiValidationError(
+    'Parameter "logoPreset" tidak dikenali. Pilihan: whatsapp, instagram, wifi, location, store, link, pay.'
+  );
+}
+
 export function parseQrQueryParams(
   params: URLSearchParams,
   maxSizePx: number
@@ -145,7 +187,14 @@ export function parseQrQueryParams(
     throw new CodeApiValidationError('Parameter "format" harus bernilai "png" atau "svg".');
   }
 
-  const rawEcc = (params.get('ecc') || 'M').trim().toUpperCase();
+  const logoUrlRaw = (params.get('logo') ?? params.get('logoUrl') ?? '').trim();
+  const logoPreset = normalizeLogoPreset(
+    params.get('logoPreset') ?? params.get('logo_preset')
+  );
+  const hasLogo = Boolean(logoUrlRaw || logoPreset);
+
+  const eccParam = params.get('ecc');
+  const rawEcc = (eccParam || (hasLogo ? 'H' : 'M')).trim().toUpperCase();
   const ecc = VALID_ECC[rawEcc];
   if (!ecc) {
     throw new CodeApiValidationError('Parameter "ecc" harus salah satu dari L, M, Q, atau H.');
@@ -156,6 +205,17 @@ export function parseQrQueryParams(
   const fg = sanitizeHexColor(params.get('fg') ?? params.get('color'), '#000000');
   const bg = sanitizeHexColor(params.get('bg') ?? params.get('bgcolor'), '#FFFFFF');
   const transparent = parseBoolParam(params.get('transparent'), false);
+  const logoSize = clampInt(
+    params.get('logoSize') ?? params.get('logo_size'),
+    22,
+    12,
+    28
+  );
+  const logoShape = normalizeLogoShape(params.get('logoShape') ?? params.get('logo_shape'));
+  const logoBg = sanitizeHexColor(
+    params.get('logoBg') ?? params.get('logo_bg'),
+    transparent ? '#FFFFFF' : bg
+  );
 
   return {
     data,
@@ -166,6 +226,127 @@ export function parseQrQueryParams(
     fg,
     bg,
     transparent,
+    logoUrl: logoUrlRaw || undefined,
+    logoPreset,
+    logoSize,
+    logoShape,
+    logoBg,
+  };
+}
+
+export function parseQrJsonBody(
+  body: Record<string, unknown>,
+  maxSizePx: number,
+  forcedFormat?: CodeOutputFormat
+): QrRenderOptions {
+  const rawData =
+    typeof body.data === 'string'
+      ? body.data
+      : typeof body.text === 'string'
+        ? body.text
+        : typeof body.value === 'string'
+          ? body.value
+          : '';
+  const data = rawData.trim();
+  if (!data) {
+    throw new CodeApiValidationError('Field "data" wajib diisi.');
+  }
+  if (data.length > 2048) {
+    throw new CodeApiValidationError('Panjang field "data" maksimal 2048 karakter.');
+  }
+
+  const rawFormat = (
+    typeof body.format === 'string' && body.format.trim()
+      ? body.format.trim()
+      : forcedFormat || 'png'
+  ).toLowerCase();
+  if (rawFormat !== 'png' && rawFormat !== 'svg') {
+    throw new CodeApiValidationError('Field "format" harus bernilai "png" atau "svg".');
+  }
+
+  const logoUrl =
+    typeof body.logo === 'string'
+      ? body.logo.trim()
+      : typeof body.logoUrl === 'string'
+        ? body.logoUrl.trim()
+        : '';
+  const logoDataUrl =
+    typeof body.logoDataUrl === 'string'
+      ? body.logoDataUrl.trim()
+      : '';
+  const logoPreset = normalizeLogoPreset(
+    typeof body.logoPreset === 'string'
+      ? body.logoPreset
+      : typeof body.logo_preset === 'string'
+        ? body.logo_preset
+        : undefined
+  );
+  const hasLogo = Boolean(logoUrl || logoDataUrl || logoPreset);
+
+  const eccRaw =
+    typeof body.ecc === 'string' && body.ecc.trim()
+      ? body.ecc.trim().toUpperCase()
+      : hasLogo
+        ? 'H'
+        : 'M';
+  const ecc = VALID_ECC[eccRaw];
+  if (!ecc) {
+    throw new CodeApiValidationError('Field "ecc" harus salah satu dari L, M, Q, atau H.');
+  }
+
+  const numOrStr = (val: unknown) =>
+    typeof val === 'number' || typeof val === 'string' ? String(val) : undefined;
+  const boolVal = (val: unknown, fallback: boolean) =>
+    typeof val === 'boolean' ? val : parseBoolParam(numOrStr(val), fallback);
+
+  const size = clampInt(numOrStr(body.size), 300, 64, maxSizePx);
+  const margin = clampInt(numOrStr(body.margin), 4, 0, 12);
+  const fg = sanitizeHexColor(
+    typeof body.fg === 'string' ? body.fg : typeof body.color === 'string' ? body.color : undefined,
+    '#000000'
+  );
+  const bg = sanitizeHexColor(
+    typeof body.bg === 'string' ? body.bg : typeof body.bgcolor === 'string' ? body.bgcolor : undefined,
+    '#FFFFFF'
+  );
+  const transparent = boolVal(body.transparent, false);
+  const logoSize = clampInt(
+    numOrStr(body.logoSize ?? body.logo_size),
+    22,
+    12,
+    28
+  );
+  const logoShape = normalizeLogoShape(
+    typeof body.logoShape === 'string'
+      ? body.logoShape
+      : typeof body.logo_shape === 'string'
+        ? body.logo_shape
+        : undefined
+  );
+  const logoBg = sanitizeHexColor(
+    typeof body.logoBg === 'string'
+      ? body.logoBg
+      : typeof body.logo_bg === 'string'
+        ? body.logo_bg
+        : undefined,
+    transparent ? '#FFFFFF' : bg
+  );
+
+  return {
+    data,
+    format: rawFormat,
+    size,
+    margin,
+    ecc,
+    fg,
+    bg,
+    transparent,
+    logoUrl: logoUrl || undefined,
+    logoDataUrl: logoDataUrl || undefined,
+    logoPreset,
+    logoSize,
+    logoShape,
+    logoBg,
   };
 }
 
@@ -420,6 +601,61 @@ async function encodeMonochromePng(
   return png;
 }
 
+async function encodeRgbaPng(
+  width: number,
+  height: number,
+  rgba: Uint8Array,
+  transparent: boolean
+): Promise<Uint8Array> {
+  const channels = transparent ? 4 : 3;
+  const rowBytes = width * channels;
+  const rawScanlines = new Uint8Array(height * (1 + rowBytes));
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + rowBytes);
+    rawScanlines[rowStart] = 0;
+    let outIdx = rowStart + 1;
+    const srcRow = y * width * 4;
+    if (transparent) {
+      rawScanlines.set(rgba.subarray(srcRow, srcRow + width * 4), outIdx);
+    } else {
+      for (let x = 0; x < width; x++) {
+        const s = srcRow + x * 4;
+        rawScanlines[outIdx++] = rgba[s];
+        rawScanlines[outIdx++] = rgba[s + 1];
+        rawScanlines[outIdx++] = rgba[s + 2];
+      }
+    }
+  }
+
+  const ihdr = new Uint8Array(13);
+  writeUint32BE(ihdr, 0, width);
+  writeUint32BE(ihdr, 4, height);
+  ihdr[8] = 8;
+  ihdr[9] = transparent ? 6 : 2;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const compressedIdat = await zlibDeflate(rawScanlines);
+  const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunks: Uint8Array[] = [
+    signature,
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', compressedIdat),
+    makePngChunk('IEND', new Uint8Array(0)),
+  ];
+
+  const totalLen = chunks.reduce((sum, c) => sum + c.length, 0);
+  const png = new Uint8Array(totalLen);
+  let pos = 0;
+  for (const chunk of chunks) {
+    png.set(chunk, pos);
+    pos += chunk.length;
+  }
+  return png;
+}
+
 // ---------------------------------------------------------------------------
 // COMPACT 5x7 BITMAP FONT FOR 1D BARCODE HUMAN-READABLE PNG LABELS
 // ---------------------------------------------------------------------------
@@ -515,7 +751,62 @@ function drawBitmapText(
 // QR CODE RENDERER (PNG & SVG)
 // ---------------------------------------------------------------------------
 
-export async function renderQrCodeApi(options: QrRenderOptions): Promise<RenderedCodeResult> {
+async function resolveQrLogoOption(
+  options: QrRenderOptions,
+  deps?: RenderQrDependencies
+): Promise<LoadedQrLogo | null> {
+  if (!options.logoDataUrl && !options.logoUrl && !options.logoPreset) {
+    return null;
+  }
+  try {
+    if (options.logoDataUrl) {
+      const parsed = parseLogoDataUrl(options.logoDataUrl);
+      return {
+        kind: 'raster',
+        mime: parsed.mime,
+        bytes: parsed.bytes,
+        dataUrl: parsed.dataUrl,
+        sizePct: options.logoSize,
+        shape: options.logoShape,
+        bgColor: options.logoBg,
+      };
+    }
+    if (options.logoUrl) {
+      const fetched = await fetchSafeExternalLogo(options.logoUrl, deps?.assertHostSafe);
+      return {
+        kind: 'raster',
+        mime: fetched.mime,
+        bytes: fetched.bytes,
+        dataUrl: fetched.dataUrl,
+        sizePct: options.logoSize,
+        shape: options.logoShape,
+        bgColor: options.logoBg,
+      };
+    }
+    if (options.logoPreset) {
+      return {
+        kind: 'preset',
+        presetId: options.logoPreset,
+        sizePct: options.logoSize,
+        shape: options.logoShape,
+        bgColor: options.logoBg,
+      };
+    }
+    return null;
+  } catch (err) {
+    if (err instanceof QrLogoError) {
+      throw new CodeApiValidationError(err.message, err.status);
+    }
+    throw err;
+  }
+}
+
+export async function renderQrCodeApi(
+  options: QrRenderOptions,
+  deps?: RenderQrDependencies
+): Promise<RenderedCodeResult> {
+  const loadedLogo = await resolveQrLogoOption(options, deps);
+
   let qr: ReturnType<typeof QRCode.create>;
   try {
     qr = QRCode.create(options.data, {
@@ -542,11 +833,13 @@ export async function renderQrCodeApi(options: QrRenderOptions): Promise<Rendere
     const bgRect = options.transparent
       ? ''
       : `<rect width="100%" height="100%" fill="${options.bg}"/>`;
+    const logoOverlay = loadedLogo ? buildLogoSvgOverlay(totalModules, loadedLogo) : '';
     const svg = [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" width="${options.size}" height="${options.size}" viewBox="0 0 ${totalModules} ${totalModules}" shape-rendering="crispEdges">`,
       bgRect,
       `<path d="${paths.join('')}" fill="${options.fg}"/>`,
+      logoOverlay,
       `</svg>`,
     ].join('');
 
@@ -576,6 +869,50 @@ export async function renderQrCodeApi(options: QrRenderOptions): Promise<Rendere
         }
       }
     }
+  }
+
+  if (loadedLogo) {
+    let logoRgba;
+    try {
+      logoRgba =
+        loadedLogo.kind === 'preset'
+          ? drawPresetLogoIconRgba(
+              loadedLogo.presetId,
+              Math.max(96, Math.min(256, Math.round((size * loadedLogo.sizePct) / 100)))
+            )
+          : await decodeRasterLogoToRgba(loadedLogo.mime, loadedLogo.bytes);
+    } catch (err) {
+      if (err instanceof QrLogoError) {
+        throw new CodeApiValidationError(err.message, err.status);
+      }
+      throw err;
+    }
+
+    const [bgR, bgG, bgB] = hexToRgb(options.bg);
+    const [fgR, fgG, fgB] = hexToRgb(options.fg);
+    const qrRgba = new Uint8Array(size * size * 4);
+    for (let i = 0; i < size * size; i++) {
+      const o = i * 4;
+      if (pixels[i]) {
+        qrRgba[o] = fgR;
+        qrRgba[o + 1] = fgG;
+        qrRgba[o + 2] = fgB;
+        qrRgba[o + 3] = 255;
+      } else {
+        qrRgba[o] = bgR;
+        qrRgba[o + 1] = bgG;
+        qrRgba[o + 2] = bgB;
+        qrRgba[o + 3] = options.transparent ? 0 : 255;
+      }
+    }
+
+    compositeLogoOntoRgba(qrRgba, size, loadedLogo, logoRgba);
+    const pngBytes = await encodeRgbaPng(size, size, qrRgba, options.transparent);
+    return {
+      contentType: 'image/png',
+      body: pngBytes,
+      extension: 'png',
+    };
   }
 
   const pngBytes = await encodeMonochromePng(

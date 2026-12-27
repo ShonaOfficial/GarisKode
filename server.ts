@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -104,10 +105,12 @@ import {
   CodeApiValidationError,
   checkCodeApiRateLimit,
   parseBarcodeQueryParams,
+  parseQrJsonBody,
   parseQrQueryParams,
   renderBarcodeApi,
   renderQrCodeApi,
 } from './server/codeApiRenderer.ts';
+import { QrLogoError, isBlockedIpAddress } from './server/qrLogoApiHelper.ts';
 import {
   calculatePremiumExpirationIso,
   clampDurationValue,
@@ -1946,13 +1949,37 @@ function toPublicApiKeyDto(record: StoredApiKeyRecord) {
 
 function applyPublicCodeApiCors(res: Response) {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, HEAD, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'X-API-Key, Authorization, Content-Type');
   res.setHeader(
     'Access-Control-Expose-Headers',
     'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-GarisKode-Tier'
   );
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+}
+
+async function assertNodeLogoHostSafe(hostname: string): Promise<void> {
+  const cleanHost = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!cleanHost) {
+    throw new QrLogoError('Hostname URL logo tidak valid.');
+  }
+  if (isBlockedIpAddress(cleanHost)) {
+    throw new QrLogoError('URL logo tidak boleh mengarah ke alamat IP privat atau lokal.');
+  }
+  try {
+    const records = await dnsLookup(cleanHost, { all: true, verbatim: true });
+    if (!records.length) {
+      throw new QrLogoError('Domain URL logo tidak dapat ditemukan.');
+    }
+    for (const rec of records) {
+      if (isBlockedIpAddress(rec.address)) {
+        throw new QrLogoError('URL logo mengarah ke alamat jaringan internal yang tidak diizinkan.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof QrLogoError) throw err;
+    throw new QrLogoError('Gagal memverifikasi domain URL logo.');
+  }
 }
 
 function extractRawCodeApiKey(req: Request): string {
@@ -2080,7 +2107,10 @@ function sendRenderedCodeResponse(
   res.setHeader('Cache-Control', usedKey ? 'private, max-age=300' : 'public, max-age=86400');
   if (rendered.extension === 'svg') {
     const svgBuf = Buffer.from(rendered.body as string, 'utf8');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    );
     res.setHeader('Content-Length', String(svgBuf.length));
     if (req.method === 'HEAD') {
       res.status(200).end();
@@ -2105,9 +2135,20 @@ const handleExpressQrRoute =
       const access = await resolveCodeApiTierAndRateLimit(req, res);
       if (!access.ok) return;
 
-      const params = buildSearchParamsFromExpressReq(req, forcedFormat);
-      const options = parseQrQueryParams(params, access.maxQrSize);
-      const rendered = await renderQrCodeApi(options);
+      const options =
+        req.method === 'POST'
+          ? parseQrJsonBody(
+              (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
+              access.maxQrSize,
+              forcedFormat
+            )
+          : parseQrQueryParams(
+              buildSearchParamsFromExpressReq(req, forcedFormat),
+              access.maxQrSize
+            );
+      const rendered = await renderQrCodeApi(options, {
+        assertHostSafe: assertNodeLogoHostSafe,
+      });
       sendRenderedCodeResponse(req, res, 'qr', rendered, access.usedKey);
     } catch (err) {
       if (err instanceof CodeApiValidationError) {
@@ -2156,10 +2197,13 @@ for (const routePath of [
 }
 
 app.get('/api/qr', handleExpressQrRoute());
+app.post('/api/qr', handleExpressQrRoute());
 app.head('/api/qr', handleExpressQrRoute());
 app.get('/api/qr.png', handleExpressQrRoute('png'));
+app.post('/api/qr.png', handleExpressQrRoute('png'));
 app.head('/api/qr.png', handleExpressQrRoute('png'));
 app.get('/api/qr.svg', handleExpressQrRoute('svg'));
+app.post('/api/qr.svg', handleExpressQrRoute('svg'));
 app.head('/api/qr.svg', handleExpressQrRoute('svg'));
 
 app.get('/api/barcode', handleExpressBarcodeRoute());

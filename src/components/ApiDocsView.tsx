@@ -19,8 +19,11 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Upload,
+  X,
   Zap,
 } from 'lucide-react';
+import { BUILTIN_QR_LOGOS, readAndOptimizeLogoFile } from '../data/qrLogos';
 import type { AuthUser, FeatureKey, PublicSiteConfig } from '../types/barcode';
 import type { FeatureAccessDecision } from '../utils/featureAccess';
 import { useApiKeys, type UserApiKeyItem } from '../hooks/useApiKeys';
@@ -38,6 +41,8 @@ interface ApiDocsViewProps {
 }
 
 type PlaygroundKind = 'qr' | 'barcode';
+type ApiLogoMode = 'none' | 'preset' | 'url' | 'upload';
+type ApiLogoShape = 'rounded' | 'circle' | 'square';
 type TutorialTab = 'sheets' | 'excel' | 'html' | 'javascript' | 'curl';
 type SheetSeparator = ';' | ',';
 
@@ -141,6 +146,14 @@ export function ApiDocsView({
   const [fgColor, setFgColor] = useState('#000000');
   const [bgColor, setBgColor] = useState('#FFFFFF');
   const [transparentBg, setTransparentBg] = useState(false);
+  const [logoMode, setLogoMode] = useState<ApiLogoMode>('none');
+  const [logoPreset, setLogoPreset] = useState('whatsapp');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(null);
+  const [logoFileName, setLogoFileName] = useState<string | null>(null);
+  const [logoSizePct, setLogoSizePct] = useState(22);
+  const [logoShape, setLogoShape] = useState<ApiLogoShape>('rounded');
+  const [logoBgColor, setLogoBgColor] = useState('#FFFFFF');
 
   // API Key creation, reveal & testing state
   const [newKeyName, setNewKeyName] = useState('');
@@ -199,6 +212,33 @@ export function ApiDocsView({
     }
   };
 
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      onNotify('Ukuran file logo maksimal 4 MB sebelum dioptimalkan.', 'error');
+      return;
+    }
+    try {
+      const optimized = await readAndOptimizeLogoFile(file);
+      setLogoDataUrl(optimized);
+      setLogoFileName(file.name);
+      setLogoMode('upload');
+      setQrEcc('H');
+      onNotify('Logo berhasil dimuat untuk uji POST /api/qr.', 'success');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Gagal memuat gambar logo.', 'error');
+    }
+  };
+
+  const isPostLogoActive = kind === 'qr' && logoMode === 'upload' && Boolean(logoDataUrl);
+  const hasActiveLogo =
+    kind === 'qr' &&
+    ((logoMode === 'preset' && Boolean(logoPreset)) ||
+      (logoMode === 'url' && Boolean(logoUrl.trim())) ||
+      isPostLogoActive);
+
   const playgroundQuery = useMemo(() => {
     const params = new URLSearchParams();
     params.set('data', dataInput.trim() || (kind === 'qr' ? 'https://gariskode.my.id' : 'GK-2026-001'));
@@ -211,7 +251,26 @@ export function ApiDocsView({
     } else {
       params.set('size', String(qrSize));
       params.set('margin', String(qrMargin));
-      if (qrEcc !== 'M') params.set('ecc', qrEcc);
+      if (hasActiveLogo && qrEcc !== 'H') {
+        params.set('ecc', qrEcc);
+      } else if (!hasActiveLogo && qrEcc !== 'M') {
+        params.set('ecc', qrEcc);
+      }
+      if (logoMode === 'preset' && logoPreset) {
+        params.set('logoPreset', logoPreset);
+        if (logoSizePct !== 22) params.set('logoSize', String(logoSizePct));
+        if (logoShape !== 'rounded') params.set('logoShape', logoShape);
+        if (cleanColorParam(logoBgColor) !== cleanColorParam(transparentBg ? '#FFFFFF' : bgColor)) {
+          params.set('logoBg', cleanColorParam(logoBgColor));
+        }
+      } else if (logoMode === 'url' && logoUrl.trim()) {
+        params.set('logo', logoUrl.trim());
+        if (logoSizePct !== 22) params.set('logoSize', String(logoSizePct));
+        if (logoShape !== 'rounded') params.set('logoShape', logoShape);
+        if (cleanColorParam(logoBgColor) !== cleanColorParam(transparentBg ? '#FFFFFF' : bgColor)) {
+          params.set('logoBg', cleanColorParam(logoBgColor));
+        }
+      }
     }
     params.set('format', outputFormat);
     if (cleanColorParam(fgColor) !== '000000') {
@@ -232,7 +291,14 @@ export function ApiDocsView({
     dataInput,
     displayText,
     fgColor,
+    hasActiveLogo,
     kind,
+    logoBgColor,
+    logoMode,
+    logoPreset,
+    logoShape,
+    logoSizePct,
+    logoUrl,
     outputFormat,
     qrEcc,
     qrMargin,
@@ -247,6 +313,7 @@ export function ApiDocsView({
       : ''
   }`;
   const runtimeFetchUrl = `${runtimeOrigin}${endpointPath}?${playgroundQuery}`;
+  const runtimePostUrl = `${runtimeOrigin}/api/qr`;
 
   // Fetch live image directly from the running backend API
   useEffect(() => {
@@ -260,10 +327,34 @@ export function ApiDocsView({
         if (useFreshKeyInPlayground && freshSecretKey) {
           headers['X-API-Key'] = freshSecretKey;
         }
-        const resp = await fetch(runtimeFetchUrl, {
-          headers,
-          signal: controller.signal,
-        });
+        let resp: Response;
+        if (isPostLogoActive && logoDataUrl) {
+          headers['Content-Type'] = 'application/json';
+          resp = await fetch(runtimePostUrl, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              data: dataInput.trim() || 'https://gariskode.my.id',
+              format: outputFormat,
+              size: qrSize,
+              margin: qrMargin,
+              ecc: qrEcc,
+              fg: cleanColorParam(fgColor),
+              bg: cleanColorParam(bgColor),
+              transparent: transparentBg,
+              logoDataUrl,
+              logoSize: logoSizePct,
+              logoShape,
+              logoBg: cleanColorParam(logoBgColor),
+            }),
+            signal: controller.signal,
+          });
+        } else {
+          resp = await fetch(runtimeFetchUrl, {
+            headers,
+            signal: controller.signal,
+          });
+        }
         const tier = resp.headers.get('x-gariskode-tier');
         const remaining = resp.headers.get('x-ratelimit-remaining');
         const limit = resp.headers.get('x-ratelimit-limit');
@@ -303,7 +394,26 @@ export function ApiDocsView({
         URL.revokeObjectURL(activeObjectUrl);
       }
     };
-  }, [freshSecretKey, refreshKeys, runtimeFetchUrl, useFreshKeyInPlayground]);
+  }, [
+    bgColor,
+    dataInput,
+    fgColor,
+    freshSecretKey,
+    isPostLogoActive,
+    logoBgColor,
+    logoDataUrl,
+    logoShape,
+    logoSizePct,
+    outputFormat,
+    qrEcc,
+    qrMargin,
+    qrSize,
+    refreshKeys,
+    runtimeFetchUrl,
+    runtimePostUrl,
+    transparentBg,
+    useFreshKeyInPlayground,
+  ]);
 
   const copyText = async (id: string, text: string, label: string) => {
     try {
@@ -412,23 +522,32 @@ export function ApiDocsView({
     const excelQrKeyed = `=IMAGE("${apiOrigin}/api/qr.png?size=300&key=${sampleKeyPlaceholder}&data=" & ENCODEURL(A2))`;
     const excelBarcode = `=IMAGE("${apiOrigin}/api/barcode.png?type=CODE128&height=90&data=" & ENCODEURL(A2))`;
 
-    const htmlCode = `<!-- 1. QR Code Publik (PNG atau SVG) -->
+    const htmlCode = `<!-- 1. QR Code Publik dengan Logo Preset (PNG atau SVG) -->
 <img
-  src="${apiOrigin}/api/qr?data=${safeQrSample}&size=280&fg=000000&bg=FFFFFF&format=svg"
+  src="${apiOrigin}/api/qr?data=${safeQrSample}&size=280&logoPreset=store&logoShape=rounded&format=svg"
   alt="QR Code GarisKode"
   width="280"
   height="280"
   loading="lazy"
 />
 
-<!-- 2. Barcode 1D (CODE128 / EAN13) -->
+<!-- 2. QR Code dengan Custom Logo URL (PNG/JPG, WebP untuk SVG) -->
+<img
+  src="${apiOrigin}/api/qr.png?data=${safeQrSample}&size=360&logo=${encodeURIComponent('https://domain-anda.com/logo.png')}&logoSize=22&logoShape=circle"
+  alt="QR Code Custom Logo"
+  width="360"
+  height="360"
+  loading="lazy"
+/>
+
+<!-- 3. Barcode 1D (CODE128 / EAN13) -->
 <img
   src="${apiOrigin}/api/barcode?type=CODE128&data=INV-2026-001&height=96&width=2&format=svg"
   alt="Barcode Produk"
   loading="lazy"
 />`;
 
-    const jsCode = `// Cara 1: Langsung pasang URL ke elemen <img> (Publik / Tanpa API Key)
+    const jsCode = `// Cara 1: URL GET Publik (Support logoPreset & logo URL)
 function buatUrlQr(teks, opsi = {}) {
   const params = new URLSearchParams({
     data: teks,
@@ -436,47 +555,56 @@ function buatUrlQr(teks, opsi = {}) {
     size: String(opsi.size || 300),
     fg: opsi.fg || '000000',
     bg: opsi.bg || 'FFFFFF',
-    ecc: opsi.ecc || 'M',
+    ecc: opsi.ecc || (opsi.logo || opsi.logoPreset ? 'H' : 'M'),
   });
+  if (opsi.logoPreset) params.set('logoPreset', opsi.logoPreset);
+  if (opsi.logo) params.set('logo', opsi.logo);
+  if (opsi.logoSize) params.set('logoSize', String(opsi.logoSize));
+  if (opsi.logoShape) params.set('logoShape', opsi.logoShape);
   return \`${apiOrigin}/api/qr?\${params.toString()}\`;
 }
 
-document.getElementById('qr-img').src = buatUrlQr('https://toko-anda.com/order/1042');
+document.getElementById('qr-img').src = buatUrlQr('https://toko-anda.com/order/1042', {
+  logo: 'https://toko-anda.com/logo.png',
+  logoShape: 'rounded',
+});
 
-// Cara 2: Pakai fetch() + Header X-API-Key (Kuota Lebih Besar & Kunci Lebih Rapi)
-async function muatBarcodeDenganApiKey(kodeProduk, tipe = 'CODE128') {
-  const params = new URLSearchParams({
-    data: kodeProduk,
-    type: tipe,
-    format: 'png',
-    height: '100',
-    width: '2',
-  });
-
-  const resp = await fetch(\`${apiOrigin}/api/barcode?\${params.toString()}\`, {
+// Cara 2: POST /api/qr dengan Upload Logo Base64 (tanpa hosting URL)
+async function buatQrDenganLogoBase64(teks, logoDataUrl) {
+  const resp = await fetch('${apiOrigin}/api/qr', {
+    method: 'POST',
     headers: {
+      'Content-Type': 'application/json',
       'X-API-Key': '${sampleKeyPlaceholder}',
     },
+    body: JSON.stringify({
+      data: teks,
+      format: 'png',
+      size: 400,
+      logoDataUrl, // data:image/png;base64,... (maks 300 KB)
+      logoSize: 22,
+      logoShape: 'rounded',
+      logoBg: 'FFFFFF',
+    }),
   });
-
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({}));
-    throw new Error(err.error || \`HTTP \${resp.status}\`);
-  }
-
-  // Baca sisa kuota dari header respons
-  console.log('Tier:', resp.headers.get('X-GarisKode-Tier'));
-  console.log('Sisa kuota/menit:', resp.headers.get('X-RateLimit-Remaining'));
-
-  const blob = await resp.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  document.getElementById('barcode-img').src = objectUrl;
+  if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || \`HTTP \${resp.status}\`);
+  return URL.createObjectURL(await resp.blob());
 }`;
 
-    const curlCode = `# Unduh QR Code PNG (Publik)
-curl -L "${apiOrigin}/api/qr?data=https://gariskode.my.id&size=400&format=png" -o qrcode.png
+    const curlCode = `# 1. Unduh QR Code PNG dengan Logo Preset bawaan
+curl -L "${apiOrigin}/api/qr?data=https://gariskode.my.id&size=400&logoPreset=whatsapp&format=png" -o qrcode-wa.png
 
-# Unduh Barcode 1D SVG dengan API Key pribadi
+# 2. Unduh QR Code PNG dengan Custom Logo URL (PNG/JPG)
+curl -L "${apiOrigin}/api/qr.png?data=https://gariskode.my.id&size=400&logo=https://domain-anda.com/logo.png&logoShape=circle" -o qrcode-logo.png
+
+# 3. Kirim Logo Base64 lewat POST JSON
+curl -X POST "${apiOrigin}/api/qr" \\
+  -H "Content-Type: application/json" \\
+  -H "X-API-Key: ${sampleKeyPlaceholder}" \\
+  -d '{"data":"https://gariskode.my.id","size":400,"format":"png","logoDataUrl":"data:image/png;base64,iVBORw0K..."}' \\
+  -o qrcode-post.png
+
+# 4. Unduh Barcode 1D SVG dengan API Key pribadi
 curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
   "${apiOrigin}/api/barcode?type=CODE128&data=GK-2026-001&height=100&format=svg" \\
   -o barcode.svg`;
@@ -918,6 +1046,164 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               )}
             </div>
 
+            {kind === 'qr' && (
+              <div className="ui-well rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    Custom Logo Tengah (<code className="font-mono text-[var(--accent-readable)]">logo</code> / <code className="font-mono text-[var(--accent-readable)]">logoPreset</code>)
+                  </span>
+                  <div className="inline-flex flex-wrap gap-1 p-0.5 rounded-lg bg-[var(--input-bg)] border ui-divider">
+                    {(
+                      [
+                        { id: 'none', label: 'Tanpa Logo' },
+                        { id: 'preset', label: 'Preset Ikon' },
+                        { id: 'url', label: 'URL Logo' },
+                        { id: 'upload', label: 'Upload (POST)' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setLogoMode(opt.id);
+                          if (opt.id !== 'none') setQrEcc('H');
+                        }}
+                        className={`px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer transition-all ${
+                          logoMode === opt.id
+                            ? 'ui-mode-active'
+                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {logoMode === 'preset' && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {BUILTIN_QR_LOGOS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setLogoPreset(item.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer transition-all border ${
+                          logoPreset === item.id
+                            ? 'ui-mode-active border-transparent'
+                            : 'bg-[var(--input-bg)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {logoMode === 'url' && (
+                  <div className="space-y-1">
+                    <input
+                      type="url"
+                      value={logoUrl}
+                      onChange={(e) => setLogoUrl(e.target.value)}
+                      placeholder="https://domain-anda.com/logo.png (PNG/JPG, maks 512 KB)"
+                      className="w-full h-9 px-3 rounded-xl text-xs ui-input font-mono"
+                    />
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Mendukung URL publik PNG/JPG untuk output PNG &amp; SVG (WebP didukung khusus pada <code className="font-mono">format=svg</code>).
+                    </p>
+                  </div>
+                )}
+
+                {logoMode === 'upload' && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="btn btn-xs h-8 min-h-0 px-3 rounded-lg ui-btn ui-btn-secondary cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{logoDataUrl ? 'Ganti Logo' : 'Pilih File Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        className="sr-only"
+                        onChange={(e) => void handleLogoFileChange(e)}
+                      />
+                    </label>
+                    {logoDataUrl ? (
+                      <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-[var(--input-bg)] border ui-divider text-[11px] text-[var(--text-primary)]">
+                        <img
+                          src={logoDataUrl}
+                          alt="Logo terpilih"
+                          className="w-5 h-5 rounded object-contain bg-white"
+                        />
+                        <span className="max-w-[160px] truncate">{logoFileName || 'logo.png'}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLogoDataUrl(null);
+                            setLogoFileName(null);
+                          }}
+                          aria-label="Hapus logo"
+                          className="text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        Otomatis dikirim sebagai <code className="font-mono">logoDataUrl</code> via <code className="font-mono">POST /api/qr</code>.
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {logoMode !== 'none' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        Bentuk (<code className="font-mono">logoShape</code>)
+                      </label>
+                      <select
+                        value={logoShape}
+                        onChange={(e) => setLogoShape(e.target.value as ApiLogoShape)}
+                        className="w-full h-8 px-2 rounded-lg text-xs ui-input font-semibold"
+                      >
+                        <option value="rounded">Rounded</option>
+                        <option value="circle">Lingkaran (Circle)</option>
+                        <option value="square">Kotak (Square)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        Ukuran (<code className="font-mono">logoSize</code>: {logoSizePct}%)
+                      </label>
+                      <input
+                        type="range"
+                        min={12}
+                        max={28}
+                        value={logoSizePct}
+                        onChange={(e) => setLogoSizePct(Number(e.target.value))}
+                        className="range range-xs range-primary w-full mt-1"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[var(--text-muted)] mb-1">
+                        Latar Logo (<code className="font-mono">logoBg</code>)
+                      </label>
+                      <div className="flex items-center gap-2 h-8 px-2 rounded-lg ui-input">
+                        <input
+                          type="color"
+                          value={logoBgColor}
+                          onChange={(e) => setLogoBgColor(e.target.value)}
+                          className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0"
+                        />
+                        <span className="font-mono text-[11px] text-[var(--text-primary)]">
+                          {cleanColorParam(logoBgColor)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {kind === 'barcode' && (
               <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
                 <span>Margin (px):</span>
@@ -954,12 +1240,20 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
             <div className="ui-well rounded-xl p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-                  URL API Siap Pakai (GET)
+                  {isPostLogoActive
+                    ? 'Endpoint API Upload Logo (POST JSON)'
+                    : 'URL API Siap Pakai (GET)'}
                 </span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => void copyText('playground-url', publicShareUrl, 'URL API')}
+                    onClick={() =>
+                      void copyText(
+                        'playground-url',
+                        isPostLogoActive ? `${apiOrigin}/api/qr` : publicShareUrl,
+                        isPostLogoActive ? 'Endpoint POST' : 'URL API'
+                      )
+                    }
                     className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-primary"
                   >
                     {copiedId === 'playground-url' ? (
@@ -967,21 +1261,25 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                     ) : (
                       <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
-                    <span>Salin URL</span>
+                    <span>{isPostLogoActive ? 'Salin Endpoint' : 'Salin URL'}</span>
                   </button>
-                  <a
-                    href={runtimeFetchUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Buka</span>
-                  </a>
+                  {!isPostLogoActive && (
+                    <a
+                      href={runtimeFetchUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-xs h-7 min-h-0 px-2.5 rounded-lg ui-btn ui-btn-secondary"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Buka</span>
+                    </a>
+                  )}
                 </div>
               </div>
               <div className="font-mono text-[11px] sm:text-xs text-[var(--text-primary)] break-all leading-relaxed select-all">
-                {publicShareUrl}
+                {isPostLogoActive
+                  ? `POST ${apiOrigin}/api/qr  { data, format: "${outputFormat}", size: ${qrSize}, ecc: "${qrEcc}", logoDataUrl: "data:image/png;base64,...", logoSize: ${logoSizePct}, logoShape: "${logoShape}", logoBg: "${cleanColorParam(logoBgColor)}" }`
+                  : publicShareUrl}
               </div>
             </div>
           </div>
@@ -1693,6 +1991,31 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
                   <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">transparent</td>
                   <td className="py-2 pr-3 font-mono">0</td>
                   <td className="py-2">Isi <code className="font-mono">1</code> untuk latar belakang transparan.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">logo</td>
+                  <td className="py-2 pr-3 font-mono">opsional</td>
+                  <td className="py-2">URL gambar logo publik (PNG/JPG, maks 512 KB). WebP didukung pada <code className="font-mono">format=svg</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">logoPreset</td>
+                  <td className="py-2 pr-3 font-mono">opsional</td>
+                  <td className="py-2">Ikon bawaan: <code className="font-mono">whatsapp</code>, <code className="font-mono">instagram</code>, <code className="font-mono">wifi</code>, <code className="font-mono">location</code>, <code className="font-mono">store</code>, <code className="font-mono">link</code>, <code className="font-mono">pay</code>.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">logoSize</td>
+                  <td className="py-2 pr-3 font-mono">22</td>
+                  <td className="py-2">Persentase ukuran logo terhadap lebar QR (12–28). Otomatis set <code className="font-mono">ecc=H</code> jika tidak diisi.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">logoShape / logoBg</td>
+                  <td className="py-2 pr-3 font-mono">rounded / bg</td>
+                  <td className="py-2">Bentuk badge (<code className="font-mono">rounded</code>, <code className="font-mono">circle</code>, <code className="font-mono">square</code>) &amp; warna latar hex 6 digit.</td>
+                </tr>
+                <tr>
+                  <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">POST logoDataUrl</td>
+                  <td className="py-2 pr-3 font-mono">JSON body</td>
+                  <td className="py-2">Kirim <code className="font-mono">POST /api/qr</code> dengan base64 PNG/JPG/WebP (maks 300 KB) tanpa hosting URL.</td>
                 </tr>
                 <tr>
                   <td className="py-2 pr-3 font-mono font-semibold text-[var(--text-primary)]">key</td>
