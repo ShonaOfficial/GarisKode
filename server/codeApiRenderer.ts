@@ -1,15 +1,18 @@
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 import {
+  MAX_DATA_URL_LOGO_BYTES,
   QrLogoError,
   VALID_LOGO_PRESETS,
   VALID_LOGO_SHAPES,
   buildLogoSvgOverlay,
   compositeLogoOntoRgba,
   decodeRasterLogoToRgba,
+  detectRasterImageMime,
   drawPresetLogoIconRgba,
   fetchSafeExternalLogo,
   parseLogoDataUrl,
+  uint8ToBase64,
   type LoadedQrLogo,
   type QrLogoPresetId,
   type QrLogoShape,
@@ -348,6 +351,76 @@ export function parseQrJsonBody(
     logoShape,
     logoBg,
   };
+}
+
+export async function parseQrFormData(
+  formData: FormData,
+  maxSizePx: number,
+  forcedFormat?: CodeOutputFormat
+): Promise<QrRenderOptions> {
+  const fields: Record<string, unknown> = {};
+  const strField = (name: string): string | undefined => {
+    const val = formData.get(name);
+    return typeof val === 'string' ? val : undefined;
+  };
+
+  for (const key of [
+    'data',
+    'text',
+    'value',
+    'format',
+    'size',
+    'margin',
+    'ecc',
+    'fg',
+    'color',
+    'bg',
+    'bgcolor',
+    'transparent',
+    'logoPreset',
+    'logo_preset',
+    'logoSize',
+    'logo_size',
+    'logoShape',
+    'logo_shape',
+    'logoBg',
+    'logo_bg',
+    'logoDataUrl',
+    'logoUrl',
+  ]) {
+    const v = strField(key);
+    if (v !== undefined) fields[key] = v;
+  }
+
+  const uploadedEntry = formData.get('logo') ?? formData.get('file');
+  if (typeof uploadedEntry === 'string') {
+    const trimmed = uploadedEntry.trim();
+    if (trimmed.startsWith('data:image/')) {
+      fields.logoDataUrl = trimmed;
+    } else if (trimmed) {
+      fields.logo = trimmed;
+    }
+  } else if (uploadedEntry && typeof uploadedEntry === 'object' && 'arrayBuffer' in uploadedEntry) {
+    const file = uploadedEntry as Blob;
+    if (file.size > 0) {
+      if (file.size > MAX_DATA_URL_LOGO_BYTES) {
+        throw new CodeApiValidationError('Ukuran file logo yang diunggah maksimal 300 KB.');
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.length > MAX_DATA_URL_LOGO_BYTES) {
+        throw new CodeApiValidationError('Ukuran file logo yang diunggah maksimal 300 KB.');
+      }
+      const mime = detectRasterImageMime(bytes);
+      if (!mime) {
+        throw new CodeApiValidationError(
+          'File logo harus berupa gambar PNG, JPG, atau WebP yang valid.'
+        );
+      }
+      fields.logoDataUrl = `data:${mime};base64,${uint8ToBase64(bytes)}`;
+    }
+  }
+
+  return parseQrJsonBody(fields, maxSizePx, forcedFormat);
 }
 
 export function parseBarcodeQueryParams(

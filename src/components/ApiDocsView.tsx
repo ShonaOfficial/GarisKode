@@ -515,10 +515,12 @@ export function ApiDocsView({
     // Universal 1-argument =IMAGE(...) formulas work in BOTH Indonesian (;) and English (,) locales!
     const sheetsQrSimple = `=IMAGE("${apiOrigin}/api/qr.png?size=300${keyQueryPart}&data=" & ENCODEURL(A2))`;
     const sheetsQrSafe = `=IF(A2=""${sep} ""${sep} IMAGE("${apiOrigin}/api/qr.png?size=300${keyQueryPart}&data=" & ENCODEURL(A2)))`;
+    const sheetsQrLogo = `=IMAGE("${apiOrigin}/api/qr.png?size=360&logoShape=rounded&logoSize=22${keyQueryPart}&logo=" & ENCODEURL("https://domain-anda.com/logo.png") & "&data=" & ENCODEURL(A2))`;
     const sheetsBarcodeCode128 = `=IMAGE("${apiOrigin}/api/barcode.png?type=CODE128&height=90${keyQueryPart}&data=" & ENCODEURL(A2))`;
     const sheetsBarcodeEan13 = `=IF(A2=""${sep} ""${sep} IMAGE("${apiOrigin}/api/barcode.png?type=EAN13&height=90${keyQueryPart}&data=" & ENCODEURL(A2)))`;
 
     const excelQrPublic = `=IMAGE("${apiOrigin}/api/qr.png?size=300&data=" & ENCODEURL(A2))`;
+    const excelQrLogo = `=IMAGE("${apiOrigin}/api/qr.png?size=360&logoShape=circle&logoSize=22&logo=" & ENCODEURL("https://domain-anda.com/logo.png") & "&data=" & ENCODEURL(A2))`;
     const excelQrKeyed = `=IMAGE("${apiOrigin}/api/qr.png?size=300&key=${sampleKeyPlaceholder}&data=" & ENCODEURL(A2))`;
     const excelBarcode = `=IMAGE("${apiOrigin}/api/barcode.png?type=CODE128&height=90&data=" & ENCODEURL(A2))`;
 
@@ -547,6 +549,48 @@ export function ApiDocsView({
   loading="lazy"
 />`;
 
+    const htmlUploadFormCode = `<!-- Simpan sebagai qr-upload.html dan buka langsung di browser -->
+<form id="qr-form">
+  <input id="qr-data" type="text" value="https://gariskode.my.id" required placeholder="URL / Teks QR" />
+  <input id="qr-logo" type="file" accept="image/png,image/jpeg,image/webp" required />
+  <select id="qr-shape">
+    <option value="rounded">Rounded</option>
+    <option value="circle">Circle</option>
+    <option value="square">Square</option>
+  </select>
+  <button type="submit">Buat QR + Logo</button>
+</form>
+
+<img id="qr-hasil" alt="Hasil QR Code" width="320" height="320" />
+
+<script>
+document.getElementById('qr-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const file = document.getElementById('qr-logo').files[0];
+  const form = new FormData();
+  form.append('data', document.getElementById('qr-data').value);
+  form.append('format', 'png');
+  form.append('size', '400');
+  form.append('logoShape', document.getElementById('qr-shape').value);
+  form.append('logoSize', '22');
+  form.append('logoBg', 'FFFFFF');
+  if (file) form.append('logo', file); // File PNG/JPG/WebP maks 300 KB
+
+  const resp = await fetch('${apiOrigin}/api/qr', {
+    method: 'POST',
+    // Opsional: tambahkan header X-API-Key jika memakai API Key
+    body: form,
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    alert(err.error || 'Gagal membuat QR Code');
+    return;
+  }
+  const blob = await resp.blob();
+  document.getElementById('qr-hasil').src = URL.createObjectURL(blob);
+});
+</script>`;
+
     const jsCode = `// Cara 1: URL GET Publik (Support logoPreset & logo URL)
 function buatUrlQr(teks, opsi = {}) {
   const params = new URLSearchParams({
@@ -567,10 +611,53 @@ function buatUrlQr(teks, opsi = {}) {
 document.getElementById('qr-img').src = buatUrlQr('https://toko-anda.com/order/1042', {
   logo: 'https://toko-anda.com/logo.png',
   logoShape: 'rounded',
-});
+});`;
 
-// Cara 2: POST /api/qr dengan Upload Logo Base64 (tanpa hosting URL)
-async function buatQrDenganLogoBase64(teks, logoDataUrl) {
+    const jsUploadFormDataCode = `// Cara 2: Upload File Logo langsung via FormData (multipart/form-data)
+async function buatQrUploadLogo(teks, fileLogo, opsi = {}) {
+  const form = new FormData();
+  form.append('data', teks);
+  form.append('format', opsi.format || 'png');
+  form.append('size', String(opsi.size || 400));
+  form.append('logoShape', opsi.logoShape || 'rounded'); // rounded | circle | square
+  form.append('logoSize', String(opsi.logoSize || 22));  // 12 - 28 (%)
+  form.append('logoBg', opsi.logoBg || 'FFFFFF');
+  form.append('logo', fileLogo); // File PNG, JPG, atau WebP (maks 300 KB)
+
+  const resp = await fetch('${apiOrigin}/api/qr', {
+    method: 'POST',
+    headers: {
+      'X-API-Key': '${sampleKeyPlaceholder}', // Opsional jika mode publik aktif
+    },
+    body: form, // Jangan set Content-Type manual saat pakai FormData
+  });
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throw new Error(err.error || \`HTTP \${resp.status}\`);
+  }
+  return URL.createObjectURL(await resp.blob());
+}
+
+// Contoh dihubungkan ke <input type="file" id="logo-input" />
+document.getElementById('logo-input').addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  document.getElementById('qr-img').src = await buatQrUploadLogo('https://toko-anda.com', file);
+});`;
+
+    const jsBase64Code = `// Cara 3: Resize otomatis di browser + POST JSON (logoDataUrl)
+async function fileKeDataUrlRingkas(file, maxSide = 256) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/png');
+}
+
+async function buatQrDenganLogoBase64(teks, fileLogo) {
+  const logoDataUrl = await fileKeDataUrlRingkas(fileLogo);
   const resp = await fetch('${apiOrigin}/api/qr', {
     method: 'POST',
     headers: {
@@ -591,34 +678,51 @@ async function buatQrDenganLogoBase64(teks, logoDataUrl) {
   return URL.createObjectURL(await resp.blob());
 }`;
 
-    const curlCode = `# 1. Unduh QR Code PNG dengan Logo Preset bawaan
+    const curlCode = `# 1. Upload file logo lokal langsung (multipart/form-data, PNG/JPG maks 300 KB)
+curl -X POST "${apiOrigin}/api/qr" \\
+  -H "X-API-Key: ${sampleKeyPlaceholder}" \\
+  -F "data=https://gariskode.my.id" \\
+  -F "format=png" \\
+  -F "size=400" \\
+  -F "logoShape=rounded" \\
+  -F "logoSize=22" \\
+  -F "logoBg=FFFFFF" \\
+  -F "logo=@logo.png" \\
+  -o qrcode-custom-logo.png
+
+# 2. Unduh QR Code PNG dengan Logo Preset bawaan
 curl -L "${apiOrigin}/api/qr?data=https://gariskode.my.id&size=400&logoPreset=whatsapp&format=png" -o qrcode-wa.png
 
-# 2. Unduh QR Code PNG dengan Custom Logo URL (PNG/JPG)
+# 3. Unduh QR Code PNG dengan Custom Logo URL (PNG/JPG)
 curl -L "${apiOrigin}/api/qr.png?data=https://gariskode.my.id&size=400&logo=https://domain-anda.com/logo.png&logoShape=circle" -o qrcode-logo.png
 
-# 3. Kirim Logo Base64 lewat POST JSON
+# 4. Kirim Logo Base64 lewat POST JSON
 curl -X POST "${apiOrigin}/api/qr" \\
   -H "Content-Type: application/json" \\
   -H "X-API-Key: ${sampleKeyPlaceholder}" \\
   -d '{"data":"https://gariskode.my.id","size":400,"format":"png","logoDataUrl":"data:image/png;base64,iVBORw0K..."}' \\
   -o qrcode-post.png
 
-# 4. Unduh Barcode 1D SVG dengan API Key pribadi
+# 5. Unduh Barcode 1D SVG dengan API Key pribadi
 curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
   "${apiOrigin}/api/barcode?type=CODE128&data=GK-2026-001&height=100&format=svg" \\
   -o barcode.svg`;
 
     return {
       excelQrPublic,
+      excelQrLogo,
       excelQrKeyed,
       excelBarcode,
       sheetsQrSimple,
       sheetsQrSafe,
+      sheetsQrLogo,
       sheetsBarcodeCode128,
       sheetsBarcodeEan13,
       htmlCode,
+      htmlUploadFormCode,
       jsCode,
+      jsUploadFormDataCode,
+      jsBase64Code,
       curlCode,
     };
   }, [apiOrigin, apiPublicEnabled, freshSecretKey, safeQrSample, sampleKeyPlaceholder, sheetSep]);
@@ -1765,7 +1869,15 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               onCopy={() => void copyText('excel-qr-pub', snippets.excelQrPublic, 'Rumus Excel QR')}
             />
             <CodeSnippetCard
-              title="2. Rumus Excel — QR Code dengan API Key Pengguna (Untuk Data Massal)"
+              title="2. Rumus Excel — QR Code dengan Custom Logo URL"
+              code={snippets.excelQrLogo}
+              copied={copiedId === 'excel-qr-logo'}
+              onCopy={() =>
+                void copyText('excel-qr-logo', snippets.excelQrLogo, 'Rumus Excel QR + Logo')
+              }
+            />
+            <CodeSnippetCard
+              title="3. Rumus Excel — QR Code dengan API Key Pengguna (Untuk Data Massal)"
               code={snippets.excelQrKeyed}
               copied={copiedId === 'excel-qr-key'}
               onCopy={() =>
@@ -1773,7 +1885,7 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               }
             />
             <CodeSnippetCard
-              title="3. Rumus Excel — Barcode 1D Serbaguna (CODE128)"
+              title="4. Rumus Excel — Barcode 1D Serbaguna (CODE128)"
               code={snippets.excelBarcode}
               copied={copiedId === 'excel-1d'}
               onCopy={() => void copyText('excel-1d', snippets.excelBarcode, 'Rumus Excel Barcode')}
@@ -1853,7 +1965,15 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               }
             />
             <CodeSnippetCard
-              title="3. Google Sheets — Barcode 1D Serbaguna CODE128 (Semua Angka/Teks)"
+              title="3. Google Sheets — QR Code dengan Custom Logo URL"
+              code={snippets.sheetsQrLogo}
+              copied={copiedId === 'sheets-qr-logo'}
+              onCopy={() =>
+                void copyText('sheets-qr-logo', snippets.sheetsQrLogo, 'Rumus Google Sheets QR + Logo')
+              }
+            />
+            <CodeSnippetCard
+              title="4. Google Sheets — Barcode 1D Serbaguna CODE128 (Semua Angka/Teks)"
               code={snippets.sheetsBarcodeCode128}
               copied={copiedId === 'sheets-1d-c128'}
               onCopy={() =>
@@ -1865,7 +1985,7 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
               }
             />
             <CodeSnippetCard
-              title={`4. Google Sheets — Barcode 1D Retail EAN13 (Khusus 12–13 Digit · Pemisah "${sheetSep}")`}
+              title={`5. Google Sheets — Barcode 1D Retail EAN13 (Khusus 12–13 Digit · Pemisah "${sheetSep}")`}
               code={snippets.sheetsBarcodeEan13}
               copied={copiedId === 'sheets-1d-ean13'}
               onCopy={() =>
@@ -1883,22 +2003,29 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           <div className="space-y-4">
             <div className="ui-well rounded-xl p-4 space-y-1.5 text-xs text-[var(--text-secondary)] leading-relaxed">
               <div className="font-bold text-[var(--text-primary)]">
-                Menampilkan QR &amp; Barcode di Website Lain (HTML Murni):
+                Menampilkan &amp; Upload Custom Logo di Website Lain (HTML Murni):
               </div>
               <p>
-                API GarisKode mengirim header CORS &amp; Cross-Origin terbuka, sehingga Anda cukup
-                menempelkan URL endpoint ke atribut <code className="font-mono">src</code> pada tag{' '}
-                <code className="font-mono">&lt;img&gt;</code>. Gunakan{' '}
-                <code className="font-mono">format=svg</code> agar tetap tajam di semua ukuran layar
-                atau <code className="font-mono">format=png</code> untuk kompatibilitas cetak/email.
+                API GarisKode mendukung <code className="font-mono">GET</code> lewat tag{' '}
+                <code className="font-mono">&lt;img&gt;</code> (logo URL / preset) maupun{' '}
+                <code className="font-mono">POST /api/qr</code> dengan{' '}
+                <code className="font-mono">&lt;input type=&quot;file&quot;&gt;</code> (<code className="font-mono">FormData</code>) untuk upload file logo custom PNG/JPG/WebP langsung dari perangkat pengguna (maks 300 KB).
               </p>
             </div>
 
             <CodeSnippetCard
-              title="Contoh Tag HTML <img> untuk QR Code & Barcode 1D"
+              title="1. Tag HTML <img> — Logo Preset, Custom Logo URL & Barcode 1D"
               code={snippets.htmlCode}
               copied={copiedId === 'html-code'}
               onCopy={() => void copyText('html-code', snippets.htmlCode, 'Kode HTML')}
+            />
+            <CodeSnippetCard
+              title="2. Form HTML Lengkap — Upload File Logo Custom (POST multipart/form-data)"
+              code={snippets.htmlUploadFormCode}
+              copied={copiedId === 'html-upload'}
+              onCopy={() =>
+                void copyText('html-upload', snippets.htmlUploadFormCode, 'Kode HTML Upload Logo')
+              }
             />
           </div>
         )}
@@ -1907,30 +2034,52 @@ curl -L -H "X-API-Key: ${sampleKeyPlaceholder}" \\
           <div className="space-y-4">
             <div className="ui-well rounded-xl p-4 space-y-1.5 text-xs text-[var(--text-secondary)] leading-relaxed">
               <div className="font-bold text-[var(--text-primary)]">
-                Integrasi di JavaScript / TypeScript / React / Node.js:
+                Integrasi &amp; Upload Custom Logo di JavaScript / TypeScript / React / Node.js:
               </div>
               <p>
-                Anda bisa membentuk URL dinamis dengan{' '}
-                <code className="font-mono">URLSearchParams</code> untuk mode publik, atau memakai{' '}
-                <code className="font-mono">fetch()</code> dengan header{' '}
-                <code className="font-mono">X-API-Key</code> agar kunci rahasia tidak muncul di
-                string URL. Untuk produksi di website publik, simpan API Key di backend Anda.
+                Gunakan <code className="font-mono">GET</code> untuk logo preset/URL, atau{' '}
+                <code className="font-mono">POST /api/qr</code> menggunakan{' '}
+                <code className="font-mono">FormData</code> (<code className="font-mono">multipart/form-data</code>) maupun JSON{' '}
+                <code className="font-mono">logoDataUrl</code> (base64) untuk mengunggah logo custom langsung dari input file. Untuk website publik, simpan API Key di backend Anda.
               </p>
             </div>
 
             <CodeSnippetCard
-              title="Contoh JavaScript (URL Dinamis & fetch dengan X-API-Key)"
+              title="1. URL Dinamis (GET — Logo Preset & Logo URL)"
               code={snippets.jsCode}
               copied={copiedId === 'js-code'}
               onCopy={() => void copyText('js-code', snippets.jsCode, 'Kode JavaScript')}
+            />
+            <CodeSnippetCard
+              title="2. Upload File Logo Custom (POST FormData / multipart/form-data)"
+              code={snippets.jsUploadFormDataCode}
+              copied={copiedId === 'js-upload-form'}
+              onCopy={() =>
+                void copyText(
+                  'js-upload-form',
+                  snippets.jsUploadFormDataCode,
+                  'Kode JavaScript FormData'
+                )
+              }
+            />
+            <CodeSnippetCard
+              title="3. Upload Logo dengan Resize Otomatis di Browser (POST JSON logoDataUrl)"
+              code={snippets.jsBase64Code}
+              copied={copiedId === 'js-upload-b64'}
+              onCopy={() =>
+                void copyText('js-upload-b64', snippets.jsBase64Code, 'Kode JavaScript Base64')
+              }
             />
           </div>
         )}
 
         {tutorialTab === 'curl' && (
           <div className="space-y-4">
+            <div className="ui-well rounded-xl p-4 text-xs text-[var(--text-secondary)] leading-relaxed">
+              Kirim file logo lokal langsung memakai flag <code className="font-mono font-semibold">-F &quot;logo=@logo.png&quot;</code> (<code className="font-mono">multipart/form-data</code>, PNG/JPG maks 300 KB), atau gunakan JSON <code className="font-mono">logoDataUrl</code>.
+            </div>
             <CodeSnippetCard
-              title="Contoh cURL (Terminal / Otomasi Server)"
+              title="Contoh cURL (Upload File Logo, Preset, URL, Base64 JSON & Barcode)"
               code={snippets.curlCode}
               copied={copiedId === 'curl-code'}
               onCopy={() => void copyText('curl-code', snippets.curlCode, 'Perintah cURL')}

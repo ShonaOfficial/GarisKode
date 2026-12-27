@@ -105,6 +105,7 @@ import {
   CodeApiValidationError,
   checkCodeApiRateLimit,
   parseBarcodeQueryParams,
+  parseQrFormData,
   parseQrJsonBody,
   parseQrQueryParams,
   renderBarcodeApi,
@@ -2128,6 +2129,11 @@ function sendRenderedCodeResponse(
   res.status(200).send(pngBuf);
 }
 
+const qrMultipartParser = express.raw({
+  type: 'multipart/form-data',
+  limit: '512kb',
+});
+
 const handleExpressQrRoute =
   (forcedFormat?: 'png' | 'svg') => async (req: Request, res: Response) => {
     applyPublicCodeApiCors(res);
@@ -2135,17 +2141,39 @@ const handleExpressQrRoute =
       const access = await resolveCodeApiTierAndRateLimit(req, res);
       if (!access.ok) return;
 
-      const options =
-        req.method === 'POST'
-          ? parseQrJsonBody(
-              (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>,
-              access.maxQrSize,
-              forcedFormat
-            )
-          : parseQrQueryParams(
-              buildSearchParamsFromExpressReq(req, forcedFormat),
-              access.maxQrSize
-            );
+      let options;
+      if (req.method === 'POST') {
+        const contentType = req.get('content-type') || '';
+        if (contentType.toLowerCase().includes('multipart/form-data')) {
+          if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+            throw new CodeApiValidationError('Body multipart/form-data kosong atau tidak valid.');
+          }
+          const copy = new Uint8Array(req.body.byteLength);
+          copy.set(req.body);
+          let formData: FormData;
+          try {
+            formData = await new Response(copy, {
+              headers: { 'content-type': contentType },
+            }).formData();
+          } catch {
+            throw new CodeApiValidationError('Format multipart/form-data tidak dapat dibaca.');
+          }
+          options = await parseQrFormData(formData, access.maxQrSize, forcedFormat);
+        } else {
+          options = parseQrJsonBody(
+            (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+              ? req.body
+              : {}) as Record<string, unknown>,
+            access.maxQrSize,
+            forcedFormat
+          );
+        }
+      } else {
+        options = parseQrQueryParams(
+          buildSearchParamsFromExpressReq(req, forcedFormat),
+          access.maxQrSize
+        );
+      }
       const rendered = await renderQrCodeApi(options, {
         assertHostSafe: assertNodeLogoHostSafe,
       });
@@ -2197,13 +2225,13 @@ for (const routePath of [
 }
 
 app.get('/api/qr', handleExpressQrRoute());
-app.post('/api/qr', handleExpressQrRoute());
+app.post('/api/qr', qrMultipartParser, handleExpressQrRoute());
 app.head('/api/qr', handleExpressQrRoute());
 app.get('/api/qr.png', handleExpressQrRoute('png'));
-app.post('/api/qr.png', handleExpressQrRoute('png'));
+app.post('/api/qr.png', qrMultipartParser, handleExpressQrRoute('png'));
 app.head('/api/qr.png', handleExpressQrRoute('png'));
 app.get('/api/qr.svg', handleExpressQrRoute('svg'));
-app.post('/api/qr.svg', handleExpressQrRoute('svg'));
+app.post('/api/qr.svg', qrMultipartParser, handleExpressQrRoute('svg'));
 app.head('/api/qr.svg', handleExpressQrRoute('svg'));
 
 app.get('/api/barcode', handleExpressBarcodeRoute());

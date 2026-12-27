@@ -26,6 +26,7 @@ import {
   CodeApiValidationError,
   checkCodeApiRateLimit,
   parseBarcodeQueryParams,
+  parseQrFormData,
   parseQrJsonBody,
   parseQrQueryParams,
   renderBarcodeApi,
@@ -1417,22 +1418,45 @@ async function handleWorkerCodeRender(
     let rendered;
     if (kind === 'qr') {
       if (request.method === 'POST') {
-        const rawBody = await request.text();
-        if (rawBody.length > 524_288) {
-          throw new CodeApiValidationError('Ukuran body JSON maksimal 512 KB.', 413);
-        }
-        let parsedBody: Record<string, unknown> = {};
-        if (rawBody.trim()) {
-          try {
-            const val = JSON.parse(rawBody);
-            if (val && typeof val === 'object' && !Array.isArray(val)) {
-              parsedBody = val as Record<string, unknown>;
-            }
-          } catch {
-            throw new CodeApiValidationError('Format JSON permintaan tidak valid.');
+        const reqContentType = (request.headers.get('content-type') || '').toLowerCase();
+        if (reqContentType.includes('multipart/form-data')) {
+          const declaredLen = Number.parseInt(request.headers.get('content-length') || '', 10);
+          if (Number.isFinite(declaredLen) && declaredLen > 524_288) {
+            throw new CodeApiValidationError('Ukuran unggahan form maksimal 512 KB.', 413);
           }
+          const rawBuf = await request.arrayBuffer();
+          if (rawBuf.byteLength > 524_288) {
+            throw new CodeApiValidationError('Ukuran unggahan form maksimal 512 KB.', 413);
+          }
+          let formData: FormData;
+          try {
+            formData = await new Response(rawBuf, {
+              headers: { 'content-type': request.headers.get('content-type') || '' },
+            }).formData();
+          } catch {
+            throw new CodeApiValidationError('Format multipart/form-data tidak dapat dibaca.');
+          }
+          rendered = await renderQrCodeApi(
+            await parseQrFormData(formData, maxQrSize, forcedFormat)
+          );
+        } else {
+          const rawBody = await request.text();
+          if (rawBody.length > 524_288) {
+            throw new CodeApiValidationError('Ukuran body JSON maksimal 512 KB.', 413);
+          }
+          let parsedBody: Record<string, unknown> = {};
+          if (rawBody.trim()) {
+            try {
+              const val = JSON.parse(rawBody);
+              if (val && typeof val === 'object' && !Array.isArray(val)) {
+                parsedBody = val as Record<string, unknown>;
+              }
+            } catch {
+              throw new CodeApiValidationError('Format JSON permintaan tidak valid.');
+            }
+          }
+          rendered = await renderQrCodeApi(parseQrJsonBody(parsedBody, maxQrSize, forcedFormat));
         }
-        rendered = await renderQrCodeApi(parseQrJsonBody(parsedBody, maxQrSize, forcedFormat));
       } else {
         rendered = await renderQrCodeApi(parseQrQueryParams(effectiveParams, maxQrSize));
       }
